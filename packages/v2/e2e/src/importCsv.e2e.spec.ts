@@ -84,6 +84,91 @@ Jane,,555-1234
     expect(result.events.some((e) => e.name === 'TableCreated')).toBe(true);
   });
 
+  it('T16761 preserves scientific notation across CSV import, paste and API typecast', async () => {
+    const { table } = await ctx.importCsv({
+      baseId: ctx.baseId,
+      csvData: 'Sample,Reading\nS1,1.5E+06\nS2,2.5E-03\nS3,-1E5\nS4,42',
+      tableName: 'Scientific readings',
+    });
+    const reading = table.fields[1];
+    expect(reading).toMatchObject({ name: 'Reading', type: 'number' });
+    const readValues = async () => {
+      const records = await ctx.listRecords(table.id);
+      return records.map((record) => record.fields[reading.id]);
+    };
+    expect(await readValues()).toEqual([1500000, 0.0025, -100000, 42]);
+
+    await ctx.paste({
+      tableId: table.id,
+      viewId: table.views[0].id,
+      ranges: [
+        [1, 0],
+        [1, 3],
+      ],
+      content: [['1E3'], ['-1E5'], ['2.5e-03'], ['1.5E+06']],
+      typecast: true,
+    });
+    const pasted = [1000, -100000, 0.0025, 1500000];
+    expect(await readValues()).toEqual(pasted);
+
+    const client = createV2HttpClient({ baseUrl: ctx.baseUrl });
+    const result = await client.tables.createRecords({
+      tableId: table.id,
+      typecast: true,
+      records: ['1.5E+06', '2.5E-03', '-1E5', '42', '1e+', '1e999'].map((value) => ({
+        fields: { [reading.id]: value },
+      })),
+    });
+    expect(result.ok).toBe(true);
+    expect(await readValues()).toEqual([...pasted, 1500000, 0.0025, -100000, 42, null, null]);
+  });
+
+  it('T16761 keeps quantities with separated units when pasting over populated numbers', async () => {
+    const inputs = [
+      ['10 e-bikes', 10],
+      ['10 e\u2011bikes', 10],
+      ['10 e bikes', 10],
+      ['3 e mails', 3],
+      ['1 e+', 1],
+      ['1.5 E+06', null],
+      ['1E 3', null],
+      ['1.5E+06 kg', null],
+      ['3 e-mails', 3],
+      ['123 e-books', 123],
+      ['116.4 E', 116.4],
+      ['12e', null],
+      ['1e+', null],
+      ['1e2e3', null],
+      ['1e309', null],
+      ['1,00e2', null],
+      ['1ee3', null],
+      ['1EE+3', null],
+      ['1ee-2', null],
+      ['1,000e2', 100000],
+    ] as const;
+    const { table } = await ctx.importCsv({
+      baseId: ctx.baseId,
+      csvData: ['Sample,Quantity', ...inputs.map((_, i) => `S${i},71`)].join('\n'),
+      tableName: 'Quantity overwrite',
+    });
+    const quantity = table.fields[1];
+    expect(quantity.type).toBe('number');
+    const readValues = async () =>
+      (await ctx.listRecords(table.id)).map((record) => record.fields[quantity.id]);
+    expect(await readValues()).toEqual(inputs.map(() => 71));
+    await ctx.paste({
+      tableId: table.id,
+      viewId: table.views[0].id,
+      ranges: [
+        [1, 0],
+        [1, inputs.length - 1],
+      ],
+      content: inputs.map(([input]) => [input]),
+      typecast: true,
+    });
+    expect(await readValues()).toEqual(inputs.map(([, expected]) => expected));
+  });
+
   it('rolls back the CSV rows when publication fails inside the shared transaction', async () => {
     const repository = ctx.testContainer.container.resolve<ITableRepository>(
       v2CoreTokens.tableRepository

@@ -87,6 +87,7 @@ const DATA_PLANE_TABLES = [
 const ADDITIVE_DATA_PLANE_TABLE_GROUPS = [
   ['__auto_number_counter'],
   ['record_trash_member'],
+  ['field_trash_record'],
   ['record_trash_action', 'record_trash_receipt'],
   ['computed_reliability_issue', 'computed_reliability_scope'],
   ['base_vcs_head', 'base_vcs_change', 'base_vcs_commit'],

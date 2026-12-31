@@ -77,6 +77,7 @@ import {
 import { BaseNodeService } from '../base-node/base-node.service';
 import { PROJECT_NODE_LOCK_TTL_SECONDS, projectNodeLockName } from '../base-node/project-node-lock';
 import { CanaryService, type IV2Decision } from '../canary/canary.service';
+import { collaboratorHeldBy } from '../collaborator/collaborator-principals';
 import { RecordCommentCleanupService } from '../comment/record-comment-cleanup.service';
 import type { IFieldInstance } from '../field/model/factory';
 import { createFieldInstanceByRaw } from '../field/model/factory';
@@ -118,6 +119,22 @@ import { UserService } from '../user/user.service';
 import { V2ContainerService } from '../v2/v2-container.service';
 import { V2ExecutionContextFactory } from '../v2/v2-execution-context.factory';
 import { ViewOpenApiV2Service } from '../view/open-api/view-open-api-v2.service';
+import { FieldTrashUndoCleanupService } from './cleanup/field-trash-undo-cleanup.service';
+import { sweepUnderTableLease } from './cleanup/sweep-under-table-lease';
+import {
+  DELETE_EMPTIED_FIELD_TRASH_SQL,
+  DELETE_FIELD_TRASH_RECORDS_SQL,
+  FIELD_TRASH_GENERATION_SQL,
+  FIELD_TRASH_RECORD_TABLE,
+  FIELD_TRASH_RECORD_VALUES_KEY,
+  FIELD_TRASH_UNDO_READS_KEY,
+  FIELD_TRASH_UNDO_TYPE,
+  fieldTrashRecordWritesEnabled,
+  fieldTrashUndoHoldSeconds,
+  HOLD_EMPTIED_FIELD_TRASH_SQL,
+  MARK_EMPTIED_FIELD_REDO_SQL,
+  SWEEP_HELD_FIELD_TRASH_SQL,
+} from './field-trash-record';
 import { recordTrashResetLockKey } from './record-trash-row';
 import type { IRecordsRestoreHook } from './records-restore.hook';
 import { RECORDS_RESTORE_HOOK } from './records-restore.hook';
@@ -132,6 +149,15 @@ import { resolveV2TrashRecordDisplayName } from './v2-trash-record-name';
 // A single trash item can reference tens of thousands of resource ids (bulk record deletion),
 // while postgres prepared statements accept at most 32767 bind variables per query.
 const IN_CHUNK = 5000;
+/** Rows of `table_trash` that are not entries of the trash: nothing lists or empties them. */
+const HIDDEN_TABLE_TRASH_TYPES = ['deleteLinkRecovery', FIELD_TRASH_UNDO_TYPE];
+/** Rejects such a row, so a restore by id answers as it does for an id it cannot find. */
+const assertTableTrashEntry = <T extends { resourceType: string }>(row: T): T => {
+  if (HIDDEN_TABLE_TRASH_TYPES.includes(row.resourceType)) {
+    throw new Error(`Table trash row of type ${row.resourceType} is not an entry`);
+  }
+  return row;
+};
 
 // Table and link recovery snapshots share this store but are not table trash items.
 const TABLE_TRASH_ITEM_TYPES = Object.values(TableTrashType);
@@ -333,6 +359,18 @@ const nodeDescriptorOf = (type: string) => {
   return descriptor?.level === ResourceLevel.Node ? descriptor : undefined;
 };
 
+/** A field entry of the trash that a reset found and may remove. */
+interface IEmptiedFieldTrashHead {
+  id: string;
+  generation: string;
+  fieldIds: string[];
+  undoReadsValues: boolean;
+  valuesCopied: boolean;
+  replayOperationId?: string;
+}
+
+const toId = ({ id }: { id: string }) => id;
+
 @Injectable()
 export class TrashService {
   private readonly logger = new Logger(TrashService.name);
@@ -349,6 +387,8 @@ export class TrashService {
   @Optional()
   @Inject(DistributedLockService)
   private readonly distributedLockService?: DistributedLockService;
+  @Inject(FieldTrashUndoCleanupService)
+  private readonly fieldTrashUndoCleanup!: FieldTrashUndoCleanupService;
   @Inject(BaseNodeService) private readonly baseNodeService!: BaseNodeService;
   @Inject(ViewOpenApiV2Service) private readonly viewOpenApiV2Service!: ViewOpenApiV2Service;
   @Inject(TrustedRetentionContextService)
@@ -603,7 +643,7 @@ export class TrashService {
 
     const collaborators = await this.prismaService.txClient().collaborator.findMany({
       where: {
-        principalId: { in: [userId, ...(departmentIds || [])] },
+        ...collaboratorHeldBy(userId, departmentIds),
         roleName: { in: [Role.Owner, Role.Creator] },
       },
       select: {
@@ -1742,6 +1782,7 @@ export class TrashService {
       where: {
         id: trashId,
         tableId,
+        resourceType: { notIn: HIDDEN_TABLE_TRASH_TYPES },
         // Plan read window (EE): items hidden from the list are hidden from the detail too.
         ...(options?.createdTimeAfter ? { createdTime: { gte: options.createdTimeAfter } } : {}),
       },
@@ -2405,6 +2446,7 @@ export class TrashService {
           createdTime: true,
         },
       })
+      .then(assertTableTrashEntry)
       .catch(() => {
         throw new CustomHttpException(
           `The table trash ${trashId} not found`,
@@ -2814,6 +2856,7 @@ export class TrashService {
           createdTime: true,
         },
       })
+      .then(assertTableTrashEntry)
       .catch(() => {
         throw new CustomHttpException(
           `The table trash ${trashId} not found`,
@@ -3487,11 +3530,12 @@ export class TrashService {
              CASE WHEN resource_type <> $4 THEN snapshot ELSE '' END AS snapshot,
              created_time AS "createdTime"
            FROM table_trash
-           WHERE id = $1 AND table_id = $2 AND resource_type <> 'deleteLinkRecovery' FOR UPDATE`,
+           WHERE id = $1 AND table_id = $2 AND resource_type <> ALL($5::text[]) FOR UPDATE`,
           id,
           tableId,
           RECORD_TRASH_MEMBER_SNAPSHOT,
-          TableTrashType.Record
+          TableTrashType.Record,
+          HIDDEN_TABLE_TRASH_TYPES
         );
         // A projection can hold the advisory or head lock through a permission change.
         await authorizeReset();
@@ -3519,7 +3563,7 @@ export class TrashService {
             );
           } else if (head) {
             await prisma.tableTrash.deleteMany({
-              where: { id, tableId, resourceType: { not: 'deleteLinkRecovery' } },
+              where: { id, tableId, resourceType: { notIn: HIDDEN_TABLE_TRASH_TYPES } },
             });
           }
           await prisma.$executeRawUnsafe(
@@ -3734,19 +3778,29 @@ export class TrashService {
     dataPrisma: ITrashDataPrisma,
     observedHeads: ReadonlyArray<{ id: string; createdTime: string }>
   ) {
-    if (!observedHeads.length) return;
     const { tableId } = action;
+    const holdSeconds = fieldTrashUndoHoldSeconds(this.thresholdConfig.undoExpirationTime);
+    // Entries held for an undo, past the time an undo of them can exist. Their own jobs remove
+    // them too, so while the fields of the table change this leaves them to those.
+    await sweepUnderTableLease(this.v2ContainerService, tableId, () =>
+      this.trashDataPrismaTransactionForTable(tableId, (prisma) =>
+        prisma.$executeRawUnsafe(
+          SWEEP_HELD_FIELD_TRASH_SQL,
+          tableId,
+          FIELD_TRASH_UNDO_TYPE,
+          holdSeconds
+        )
+      )
+    );
+    if (!observedHeads.length) return;
     const expectedById = new Map(observedHeads.map(({ id, createdTime }) => [id, createdTime]));
-    const heads: Array<{
-      id: string;
-      fieldIds: string[];
-      replayOperationId?: string;
-    }> = [];
+    const heads: IEmptiedFieldTrashHead[] = [];
     for (const ids of chunk([...expectedById.keys()], IN_CHUNK)) {
       const rows = await dataPrisma.$queryRawUnsafe<
-        Array<{ id: string; snapshot: string; createdTime: Date | string }>
+        Array<{ id: string; generation: string; snapshot: string; createdTime: Date | string }>
       >(
-        `SELECT id, snapshot, created_time AS "createdTime" FROM table_trash
+        `SELECT id, ${FIELD_TRASH_GENERATION_SQL} AS generation, snapshot,
+           created_time AS "createdTime" FROM table_trash
          WHERE table_id = $1 AND resource_type = $2 AND id = ANY($3::text[])`,
         tableId,
         TableTrashType.Field,
@@ -3756,6 +3810,8 @@ export class TrashService {
         if (new Date(row.createdTime).toISOString() !== expectedById.get(row.id)) continue;
         const parsed = JSON.parse(row.snapshot) as {
           fields?: Array<{ id?: string }>;
+          [FIELD_TRASH_UNDO_READS_KEY]?: unknown;
+          [FIELD_TRASH_RECORD_VALUES_KEY]?: unknown;
           replayOperationId?: unknown;
         };
         const fieldIds = (parsed.fields ?? []).flatMap((field) =>
@@ -3763,7 +3819,10 @@ export class TrashService {
         );
         heads.push({
           id: row.id,
+          generation: row.generation,
           fieldIds,
+          undoReadsValues: parsed[FIELD_TRASH_UNDO_READS_KEY] === true,
+          valuesCopied: parsed[FIELD_TRASH_RECORD_VALUES_KEY] === FIELD_TRASH_RECORD_TABLE,
           ...(typeof parsed.replayOperationId === 'string'
             ? { replayOperationId: parsed.replayOperationId }
             : {}),
@@ -3799,27 +3858,73 @@ export class TrashService {
         }
       }
     }
-    const deletable = heads
-      .filter(({ fieldIds, replayOperationId }) => {
-        if (fieldIds.some((id) => remaining.has(id))) return false;
-        // A redo that committed its data phase but rolled back metadata leaves live fields.
-        // Keep that snapshot until the retry consumes it: it is the only copy of the values.
-        // An absent field is missing, not live, so a later reset may still purge the row.
-        return !(replayOperationId && fieldIds.some((id) => !missing.has(id)));
-      })
-      .map(({ id }) => id);
-    if (!deletable.length) return;
+    const emptied = heads.filter(({ fieldIds, replayOperationId }) => {
+      if (fieldIds.some((id) => remaining.has(id))) return false;
+      // A redo that committed its data phase but rolled back metadata leaves live fields.
+      // Keep that snapshot until the retry consumes it: it is the only copy of the values.
+      // An absent field is missing, not live, so a later reset may still purge the row.
+      return !(replayOperationId && fieldIds.some((id) => !missing.has(id)));
+    });
+    if (emptied.length) await this.removeEmptiedFieldTrash(tableId, emptied, holdSeconds);
+  }
+
+  /**
+   * Removes the emptied field entries from the trash. The undo entry of a delete whose values
+   * were copied holds the id of the row, not the values: such a row leaves the trash but stays
+   * for as long as that entry can live. So does one that has the last values for the undo of an
+   * earlier delete. While copies are written, the row of a redo whose undo carries the values stays
+   * too, without them, as the mark a retry of the redo looks for when the undo history did not hear
+   * that it ran; with writes off no such mark is hidden, as an instance that does not know such rows
+   * may still run. The delete at the end takes the rest. A row written since it was read stays as it
+   * is: it is another delete, that a redo put there.
+   */
+  private async removeEmptiedFieldTrash(
+    tableId: string,
+    emptied: ReadonlyArray<IEmptiedFieldTrashHead>,
+    holdSeconds: number
+  ) {
+    const marked = fieldTrashRecordWritesEnabled()
+      ? emptied.filter((head) => !head.undoReadsValues && head.replayOperationId)
+      : [];
+    const asRead = (heads: ReadonlyArray<IEmptiedFieldTrashHead>) =>
+      [
+        tableId,
+        TableTrashType.Field,
+        heads.map(toId),
+        heads.map(({ generation }) => generation),
+      ] as const;
+    let longestHold = 0;
     await this.trashDataPrismaTransactionForTable(tableId, async (prisma) => {
-      for (const ids of chunk(deletable, IN_CHUNK)) {
-        await prisma.$executeRawUnsafe(
-          `DELETE FROM table_trash
-           WHERE table_id = $1 AND resource_type = $2 AND id = ANY($3::text[])`,
-          tableId,
-          TableTrashType.Field,
-          ids
-        );
+      const keep = async (statement: string, heads: ReadonlyArray<IEmptiedFieldTrashHead>) => {
+        const keptIds = new Set<string>();
+        for (const page of chunk(heads, IN_CHUNK)) {
+          const rows = await prisma.$queryRawUnsafe<Array<{ id: string; holdSeconds: number }>>(
+            statement,
+            ...asRead(page),
+            FIELD_TRASH_UNDO_TYPE,
+            holdSeconds
+          );
+          for (const row of rows) {
+            keptIds.add(row.id);
+            longestHold = Math.max(longestHold, row.holdSeconds);
+          }
+        }
+        return keptIds;
+      };
+      await keep(
+        HOLD_EMPTIED_FIELD_TRASH_SQL,
+        emptied.filter((head) => head.undoReadsValues)
+      );
+      const markedIds = await keep(MARK_EMPTIED_FIELD_REDO_SQL, marked);
+      const copied = marked.filter(({ id, valuesCopied }) => valuesCopied && markedIds.has(id));
+      for (const ids of chunk(copied.map(toId), IN_CHUNK)) {
+        await prisma.$executeRawUnsafe(DELETE_FIELD_TRASH_RECORDS_SQL, ids);
+      }
+      for (const page of chunk(emptied, IN_CHUNK)) {
+        await prisma.$executeRawUnsafe(DELETE_EMPTIED_FIELD_TRASH_SQL, ...asRead(page));
       }
     });
+    if (longestHold) this.fieldTrashUndoCleanup.schedule(tableId, longestHold);
   }
 
   private async cleanResetMetadata(

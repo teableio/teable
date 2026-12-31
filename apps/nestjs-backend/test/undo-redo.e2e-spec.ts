@@ -1,4 +1,5 @@
 /* eslint-disable sonarjs/no-duplicate-string */
+import { getQueueToken } from '@nestjs/bullmq';
 import type { INestApplication } from '@nestjs/common';
 import type {
   IButtonFieldCellValue,
@@ -32,6 +33,7 @@ import {
   CREATE_RECORD,
   CREATE_VIEW,
   createView,
+  DELETE_FIELD,
   deleteBaseCollaborator,
   deleteField,
   deleteFields,
@@ -44,6 +46,7 @@ import {
   OPERATION_UNDO,
   PrincipalType,
   updateBaseCollaborator,
+  UPDATE_RECORD,
   urlBuilder,
   USER_ME,
   deleteSelection,
@@ -56,6 +59,7 @@ import {
   getFields,
   getRecord,
   getRecords,
+  getTrashItemRecords,
   getTrashItems,
   getViewInstallPlugin,
   ResourceType,
@@ -83,12 +87,23 @@ import {
   updateViewShareMeta,
   manualSortView,
   refreshViewShareId,
+  resetTrashItems,
+  restoreTrash,
+  RESTORE_TRASH,
   X_CANARY_HEADER,
   ensureUndoRedoWindowIdHeader,
 } from '@teable/openapi';
 import type { ITableFullVo, IUndoVo, IUserMeVo } from '@teable/openapi';
-import { ok, ViewOperationPluginRunner } from '@teable/v2-core';
+import {
+  domainError,
+  ok,
+  v2CoreTokens,
+  ViewOperationPluginRunner,
+  type IUndoRedoStore,
+} from '@teable/v2-core';
 import type { AxiosInstance } from 'axios';
+import type { Job, Queue } from 'bullmq';
+import { err } from 'neverthrow';
 import { onTestFinished } from 'vitest';
 import { CacheService } from '../src/cache/cache.service';
 import { EventEmitterService } from '../src/event-emitter/event-emitter.service';
@@ -96,11 +111,19 @@ import { Events } from '../src/event-emitter/events';
 import { CanaryService } from '../src/features/canary/canary.service';
 import { X_TEABLE_V2_HEADER } from '../src/features/canary/interceptors/v2-indicator.interceptor';
 import { SymmetricFieldTargetSchemaCapabilityProvider } from '../src/features/field-reference-admission/symmetric-field-target-schema-capability.service';
+import { FieldTrashUndoCleanupProcessor } from '../src/features/trash/cleanup/field-trash-undo-cleanup.processor';
+import {
+  FIELD_TRASH_UNDO_CLEANUP_QUEUE,
+  type IFieldTrashUndoCleanupJob,
+} from '../src/features/trash/cleanup/field-trash-undo-cleanup.service';
+import { TrashService } from '../src/features/trash/trash.service';
+import { V2FieldTrashRepository } from '../src/features/trash/v2-table-trash.service';
 import {
   buildLegacyRedoKey,
   buildUndoRedoEnginePreferenceKey,
 } from '../src/features/undo-redo/open-api/undo-redo-engine-preference';
 import { X_TEABLE_UNDO_REDO_ENGINE_HEADER } from '../src/features/undo-redo/open-api/undo-redo.service';
+import { V2ContainerService } from '../src/features/v2/v2-container.service';
 import { createNewUserAxios } from './utils/axios-instance/new-user';
 import { getError } from './utils/get-error';
 import { initApp, permanentDeleteTable, createTable, updateRecordByApi } from './utils/init-app';
@@ -1369,6 +1392,506 @@ describe('Undo Redo (e2e)', () => {
     ).data;
 
     expect(fieldsAfterRedo.length).toEqual(2);
+  });
+
+  describe('a deleted field whose values are in their own table', () => {
+    const valuesOf = async (fieldId: string) =>
+      (await getRecords(table.id, { fieldKeyType: FieldKeyType.Id })).data.records.map(
+        (record) => record.fields[fieldId] ?? null
+      );
+
+    beforeEach(() => {
+      vi.stubEnv('TEABLE_FIELD_TRASH_RECORD_WRITES', 'true');
+    });
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it('is restored with its values by undo and kept again by redo', async () => {
+      const prisma = app.get(PrismaService);
+      const fieldId = table.fields[1].id;
+      const recordId = table.records[0].id;
+      const copies = () =>
+        prisma.$queryRaw<{ recordId: string; fields: Record<string, unknown> }[]>`
+          SELECT record_id AS "recordId", fields FROM field_trash_record
+          WHERE table_id = ${table.id}
+        `;
+      const copied = [{ recordId, fields: { [fieldId]: 666 } }];
+      const formulaField = (
+        await createField(table.id, {
+          type: FieldType.Formula,
+          options: { expression: `{${fieldId}}` },
+        })
+      ).data;
+      await updateRecord(table.id, recordId, {
+        fieldKeyType: FieldKeyType.Id,
+        record: { fields: { [fieldId]: 666 } },
+      });
+
+      await deleteFields(table.id, [fieldId, formulaField.id]);
+      expect(await copies()).toEqual(copied);
+
+      expect((await undo(table.id)).data.status).toBe('fulfilled');
+      expect(await valuesOf(fieldId)).toEqual([666, null, null]);
+      expect(await prisma.tableTrash.count({ where: { tableId: table.id } })).toBe(0);
+      expect(await copies()).toEqual([]);
+
+      expect((await redo(table.id)).data.status).toBe('fulfilled');
+      expect(await copies()).toEqual(copied);
+
+      expect((await undo(table.id)).data.status).toBe('fulfilled');
+      expect(await valuesOf(fieldId)).toEqual([666, null, null]);
+      expect(await copies()).toEqual([]);
+    });
+
+    const emptyTrash = () =>
+      resetTrashItems({ resourceType: ResourceType.Table, resourceId: table.id });
+    /** The entries emptied from the trash that wait for an undo, with their age moved on. */
+    const heldTrash = async (olderBySeconds = 0) => {
+      const prisma = app.get(PrismaService);
+      await prisma.$executeRaw`
+        UPDATE table_trash SET created_time = created_time - ${olderBySeconds} * interval '1 second'
+        WHERE table_id = ${table.id} AND resource_type = 'fieldUndoValues'
+      `;
+      return prisma.tableTrash.findMany({
+        where: { tableId: table.id },
+        select: { id: true, resourceType: true },
+      });
+    };
+
+    it('undoes a delete emptied from the trash, and the changes before it', async () => {
+      const [primary, deleted] = table.fields;
+      const original = (await valuesOf(primary!.id))[0];
+      await updateRecord(table.id, table.records[0].id, {
+        fieldKeyType: FieldKeyType.Id,
+        record: { fields: { [primary!.id]: 'after', [deleted!.id]: 777 } },
+      });
+      await deleteField(table.id, deleted!.id);
+      const [trash] = (await waitForTableTrashCount(table.id, 1)).data.trashItems;
+      await emptyTrash();
+
+      // Out of the trash, and it stays for the undo when the trash is emptied again.
+      const held = [{ id: trash!.id, resourceType: 'fieldUndoValues' }];
+      expect((await waitForTableTrashCount(table.id, 0)).data.trashItems).toEqual([]);
+      expect(await heldTrash()).toEqual(held);
+      await expect(restoreTrash(trash!.id, table.id)).rejects.toMatchObject({ status: 404 });
+      await expect(getTrashItemRecords(trash!.id, { tableId: table.id })).rejects.toMatchObject({
+        status: 404,
+      });
+      await emptyTrash();
+      expect(await heldTrash()).toEqual(held);
+
+      expect((await undo(table.id)).data.status).toBe('fulfilled');
+      expect(await valuesOf(deleted!.id)).toEqual([777, null, null]);
+      expect(await heldTrash()).toEqual([]);
+      expect((await undo(table.id)).data.status).toBe('fulfilled');
+      expect((await valuesOf(primary!.id))[0]).toBe(original);
+
+      expect((await redo(table.id)).data.status).toBe('fulfilled');
+      expect((await redo(table.id)).data.status).toBe('fulfilled');
+      expect((await waitForTableTrashCount(table.id, 1)).data.trashItems).toHaveLength(1);
+    });
+
+    // An undo waits for the emptying, a restore by hand and a redo do not. The redo writes its entry
+    // under the id of the one that is being emptied.
+    it('leaves a delete in the trash that was restored and redone while that was emptied', async () => {
+      const deleted = table.fields[1]!;
+      await updateRecord(table.id, table.records[0].id, {
+        fieldKeyType: FieldKeyType.Id,
+        record: { fields: { [deleted.id]: 777 } },
+      });
+      await deleteField(table.id, deleted.id);
+      expect((await undo(table.id)).data.status).toBe('fulfilled');
+      // The redo runs, but the history does not hear of it.
+      const container = await app.get(V2ContainerService).getContainerForTable(table.id);
+      const progress = vi
+        .spyOn(container.resolve<IUndoRedoStore>(v2CoreTokens.undoRedoStore), 'markProgress')
+        .mockResolvedValueOnce(err(domainError.unexpected({ message: 'progress lost' })));
+      onTestFinished(() => progress.mockRestore());
+      expect((await redo(table.id)).data.status).toBe('failed');
+      const [trash] = (await waitForTableTrashCount(table.id, 1)).data.trashItems;
+
+      const service = TrashService.prototype as unknown as {
+        removeEmptiedFieldTrash: (...args: unknown[]) => Promise<void>;
+      };
+      const remove = service.removeEmptiedFieldTrash;
+      const removing = vi
+        .spyOn(service, 'removeEmptiedFieldTrash')
+        .mockImplementationOnce(async function (this: unknown, ...args) {
+          await axios.post(urlBuilder(RESTORE_TRASH, { trashId: trash!.id }), undefined, {
+            headers: { [windowIdHeader]: 'win' + getRandomString(8) },
+            params: { tableId: table.id },
+          });
+          expect(await valuesOf(deleted.id)).toEqual([777, null, null]);
+          expect((await redo(table.id)).data.status).toBe('fulfilled');
+          await remove.apply(this, args);
+        });
+      onTestFinished(() => removing.mockRestore());
+
+      await emptyTrash();
+      expect(removing).toHaveBeenCalledTimes(1);
+      expect(await heldTrash()).toEqual([{ id: trash!.id, resourceType: 'field' }]);
+      await restoreTrash(trash!.id, table.id);
+      expect(await valuesOf(deleted.id)).toEqual([777, null, null]);
+    });
+
+    it('keeps a cell emptied in a field another window restored while the trash was emptied', async () => {
+      const deleted = table.fields[1]!;
+      await updateRecords(table.id, {
+        fieldKeyType: FieldKeyType.Id,
+        records: [777, 888].map((value, i) => ({
+          id: table.records[i]!.id,
+          fields: { [deleted.id]: value },
+        })),
+      });
+      await deleteField(table.id, deleted.id);
+      const [trash] = (await waitForTableTrashCount(table.id, 1)).data.trashItems;
+      const held = [{ id: trash!.id, resourceType: 'fieldUndoValues' }];
+
+      // The field and its values are back, the restore has yet to take the entry out of the trash.
+      const consume = V2FieldTrashRepository.prototype.deleteFieldTrashIfCurrent;
+      const consuming = vi
+        .spyOn(V2FieldTrashRepository.prototype, 'deleteFieldTrashIfCurrent')
+        .mockImplementationOnce(async function (this: V2FieldTrashRepository, ...args) {
+          expect(await valuesOf(deleted.id)).toEqual([777, 888, null]);
+          await emptyTrash();
+          expect(await heldTrash()).toEqual(held);
+          return consume.apply(this, args);
+        });
+      onTestFinished(() => consuming.mockRestore());
+      const headers = { [windowIdHeader]: 'win' + getRandomString(8) };
+      await axios.post(urlBuilder(RESTORE_TRASH, { trashId: trash!.id }), undefined, {
+        headers,
+        params: { tableId: table.id },
+      });
+      expect(consuming).toHaveBeenCalledTimes(1);
+      expect(await heldTrash()).toEqual(held);
+      await axios.patch(
+        urlBuilder(UPDATE_RECORD, { tableId: table.id, recordId: table.records[0].id }),
+        { fieldKeyType: FieldKeyType.Id, record: { fields: { [deleted.id]: null } } },
+        { headers }
+      );
+
+      expect((await undo(table.id)).data.status).toBe('fulfilled');
+      expect(await valuesOf(deleted.id)).toEqual([null, 888, null]);
+      expect(await heldTrash()).toEqual([]);
+    });
+
+    it('ends the history at an emptied delete once its values are gone', async () => {
+      const [primary, deleted] = table.fields;
+      await updateRecord(table.id, table.records[0].id, {
+        fieldKeyType: FieldKeyType.Id,
+        record: { fields: { [primary!.id]: 'after', [deleted!.id]: 777 } },
+      });
+      await deleteField(table.id, deleted!.id);
+      await waitForTableTrashCount(table.id, 1);
+      await emptyTrash();
+      // Past the life of any undo entry, the next emptying takes them.
+      expect(await heldTrash(2 * 86400)).toHaveLength(1);
+      await emptyTrash();
+      expect(await heldTrash()).toEqual([]);
+      const fields = (await getFields(table.id)).data.map((field) => field.id);
+
+      expect((await undo(table.id)).data).toMatchObject({
+        status: 'failed',
+        errorCode: 'undo_redo.field_trash_values_missing',
+        errorLocalization: { i18nKey: 'httpErrors.undoRedo.fieldTrashValuesMissing' },
+      });
+      expect((await valuesOf(primary!.id))[0]).toBe('after');
+
+      // Older edits were made while the table had the field, so the history ends here.
+      expect((await undo(table.id)).data.status).toBe('empty');
+      expect((await redo(table.id)).data.status).toBe('empty');
+      expect((await valuesOf(primary!.id))[0]).toBe('after');
+      expect((await getFields(table.id)).data.map((field) => field.id)).toEqual(fields);
+    });
+
+    // The undo keeps reading the trash entry, whatever format the redo writes into it.
+    it.each(['emptied from', 'restored from'])(
+      'undoes a delete that was redone with the writes off and then %s the trash',
+      async (how) => {
+        const [primary, deleted] = table.fields;
+        const original = (await valuesOf(primary!.id))[0];
+        await updateRecord(table.id, table.records[0].id, {
+          fieldKeyType: FieldKeyType.Id,
+          record: { fields: { [primary!.id]: 'after', [deleted!.id]: 777 } },
+        });
+        await deleteField(table.id, deleted!.id);
+        expect((await undo(table.id)).data.status).toBe('fulfilled');
+        vi.stubEnv('TEABLE_FIELD_TRASH_RECORD_WRITES', 'false');
+        expect((await redo(table.id)).data.status).toBe('fulfilled');
+        const [trash] = (await waitForTableTrashCount(table.id, 1)).data.trashItems;
+
+        if (how === 'emptied from') await emptyTrash();
+        else {
+          await restoreTrash(trash!.id, table.id);
+          // Takes the restored field away again; the next undo is the one of the delete.
+          expect((await undo(table.id)).data.status).toBe('fulfilled');
+        }
+        expect(await heldTrash()).toEqual([{ id: trash!.id, resourceType: 'fieldUndoValues' }]);
+
+        expect((await undo(table.id)).data.status).toBe('fulfilled');
+        expect(await valuesOf(deleted!.id)).toEqual([777, null, null]);
+        expect(await heldTrash()).toEqual([]);
+        expect((await undo(table.id)).data.status).toBe('fulfilled');
+        expect((await valuesOf(primary!.id))[0]).toBe(original);
+      }
+    );
+
+    // Its undo carries the values. Emptied, the entry stays as the mark that the redo ran, for a
+    // retry that did not hear of it, and the copy the redo made goes.
+    it('keeps a mark without values of a delete redone with the writes on and then emptied', async () => {
+      const prisma = app.get(PrismaService);
+      const deleted = table.fields[1]!;
+      await updateRecord(table.id, table.records[0].id, {
+        fieldKeyType: FieldKeyType.Id,
+        record: { fields: { [deleted.id]: 777 } },
+      });
+      vi.stubEnv('TEABLE_FIELD_TRASH_RECORD_WRITES', 'false');
+      await deleteField(table.id, deleted.id);
+      expect((await undo(table.id)).data.status).toBe('fulfilled');
+      vi.stubEnv('TEABLE_FIELD_TRASH_RECORD_WRITES', 'true');
+      expect((await redo(table.id)).data.status).toBe('fulfilled');
+      const [trash] = (await waitForTableTrashCount(table.id, 1)).data.trashItems;
+      const copies = () =>
+        prisma.$queryRaw<unknown[]>`SELECT 1 FROM field_trash_record WHERE table_id = ${table.id}`;
+      expect(await copies()).toHaveLength(1);
+
+      await emptyTrash();
+      expect(await heldTrash()).toEqual([{ id: trash!.id, resourceType: 'fieldUndoValues' }]);
+      const { snapshot } = await prisma.tableTrash.findUniqueOrThrow({
+        where: { id: trash!.id },
+        select: { snapshot: true },
+      });
+      expect(JSON.parse(snapshot)).toEqual(
+        expect.not.objectContaining({
+          records: expect.anything(),
+          recordValues: expect.anything(),
+        })
+      );
+      expect(JSON.parse(snapshot)).toMatchObject({
+        replayOperationId: expect.any(String),
+        fields: [{ id: deleted.id }],
+      });
+      expect(await copies()).toEqual([]);
+
+      expect((await undo(table.id)).data.status).toBe('fulfilled');
+      expect(await valuesOf(deleted.id)).toEqual([777, null, null]);
+      expect(await heldTrash()).toEqual([]);
+    });
+
+    it.each(['emptied from', 'restored from'])(
+      'removes the values of a field %s the trash once no undo can read them',
+      async (how) => {
+        const prisma = app.get(PrismaService);
+        const deleted = table.fields[1]!;
+        await updateRecord(table.id, table.records[0].id, {
+          fieldKeyType: FieldKeyType.Id,
+          record: { fields: { [deleted.id]: 777 } },
+        });
+        await deleteField(table.id, deleted.id);
+        const [trash] = (await waitForTableTrashCount(table.id, 1)).data.trashItems;
+        if (how === 'emptied from') await emptyTrash();
+        else await restoreTrash(trash!.id, table.id);
+
+        const queue = app.get<Queue<IFieldTrashUndoCleanupJob>>(
+          getQueueToken(FIELD_TRASH_UNDO_CLEANUP_QUEUE),
+          { strict: false }
+        );
+        const booked = async () =>
+          (await queue.getDelayed()).filter((job) => job.data.tableId === table.id);
+        await vi.waitFor(async () => expect(await booked()).toHaveLength(1));
+        const [job] = await booked();
+        const hours = job!.opts.delay! / 3_600_000;
+        expect(hours).toBeGreaterThan(24);
+        expect(hours).toBeLessThan(24.2);
+
+        expect(await heldTrash(2 * 86400)).toHaveLength(1);
+        await job!.promote();
+        await vi.waitFor(async () => expect(await heldTrash()).toEqual([]), { timeout: 10_000 });
+        const copies = await prisma.$queryRaw<unknown[]>`
+          SELECT 1 FROM field_trash_record WHERE table_id = ${table.id}
+        `;
+        expect(copies).toEqual([]);
+      }
+    );
+
+    it('keeps the values that an undo has yet to read when their time is up meanwhile', async () => {
+      const deleted = [
+        table.fields[1]!,
+        (await createField(table.id, { type: FieldType.Number })).data,
+      ];
+      await updateRecord(table.id, table.records[0].id, {
+        fieldKeyType: FieldKeyType.Id,
+        record: { fields: Object.fromEntries(deleted.map(({ id }, index) => [id, 777 + index])) },
+      });
+      await deleteFields(
+        table.id,
+        deleted.map(({ id }) => id)
+      );
+      await waitForTableTrashCount(table.id, 1);
+      await emptyTrash();
+
+      // Each field is restored on its own. The first one is back when the job comes.
+      const processor = app.get(FieldTrashUndoCleanupProcessor, { strict: false });
+      const job = { data: { tableId: table.id } } as Job<IFieldTrashUndoCleanupJob>;
+      const note = V2FieldTrashRepository.prototype.markFieldTrashFieldRestored;
+      const cleanups: unknown[] = [];
+      const noting = vi
+        .spyOn(V2FieldTrashRepository.prototype, 'markFieldTrashFieldRestored')
+        .mockImplementation(async function (this: V2FieldTrashRepository, ...args) {
+          const noted = await note.apply(this, args);
+          if (args[4] === 'field' && !cleanups.length) {
+            expect(await heldTrash(2 * 86400)).toHaveLength(1);
+            cleanups.push(await processor.process(job).catch((error: Error) => error.message));
+          }
+          return noted;
+        });
+      onTestFinished(() => noting.mockRestore());
+
+      expect((await undo(table.id)).data.status).toBe('fulfilled');
+      expect(cleanups).toEqual([expect.stringContaining('schema')]);
+      expect(await valuesOf(deleted[0]!.id)).toEqual([777, null, null]);
+      expect(await valuesOf(deleted[1]!.id)).toEqual([778, null, null]);
+      expect(await heldTrash()).toEqual([]);
+      expect(await processor.process(job)).toBe(0);
+    });
+
+    // Undoing a restore removes the field without a trash entry, so the values the undo of
+    // the delete reads must outlive the restore.
+    it('undoes a restore from the trash, then the delete, with the values', async () => {
+      const [primary, deleted] = table.fields;
+      const firstRow = async () => {
+        const fields = (await getFields(table.id)).data.map((field) => field.id);
+        return [
+          (await valuesOf(primary!.id))[0],
+          fields.includes(deleted!.id) ? (await valuesOf(deleted!.id))[0] : 'no field',
+        ];
+      };
+      const original = await firstRow();
+      await updateRecord(table.id, table.records[0].id, {
+        fieldKeyType: FieldKeyType.Id,
+        record: { fields: { [primary!.id]: 'edited', [deleted!.id]: 777 } },
+      });
+      await deleteField(table.id, deleted!.id);
+      const [trash] = (await waitForTableTrashCount(table.id, 1)).data.trashItems;
+      await restoreTrash(trash!.id, table.id);
+      expect(await firstRow()).toEqual(['edited', 777]);
+      expect((await waitForTableTrashCount(table.id, 0)).data.trashItems).toEqual([]);
+      expect(await heldTrash()).toEqual([{ id: trash!.id, resourceType: 'fieldUndoValues' }]);
+
+      expect((await undo(table.id)).data.status).toBe('fulfilled');
+      expect(await firstRow()).toEqual(['edited', 'no field']);
+      expect((await undo(table.id)).data.status).toBe('fulfilled');
+      expect(await firstRow()).toEqual(['edited', 777]);
+      expect(await heldTrash()).toEqual([]);
+      expect((await undo(table.id)).data.status).toBe('fulfilled');
+      expect(await firstRow()).toEqual(original);
+    });
+
+    it('goes on to older changes when another window restored the field and the values are gone', async () => {
+      const [primary, deleted] = table.fields;
+      const original = (await valuesOf(primary!.id))[0];
+      await updateRecord(table.id, table.records[0].id, {
+        fieldKeyType: FieldKeyType.Id,
+        record: { fields: { [primary!.id]: 'edited', [deleted!.id]: 777 } },
+      });
+      await deleteField(table.id, deleted!.id);
+      const [trash] = (await waitForTableTrashCount(table.id, 1)).data.trashItems;
+      await axios.post(`/trash/restore/${trash!.id}`, undefined, {
+        headers: { [windowIdHeader]: 'win' + getRandomString(8) },
+        params: { tableId: table.id },
+      });
+      expect(await heldTrash(2 * 86400)).toHaveLength(1);
+      await emptyTrash();
+      expect(await heldTrash()).toEqual([]);
+
+      expect((await undo(table.id)).data).toMatchObject({
+        status: 'failed',
+        errorCode: 'undo_redo.field_trash_values_missing',
+      });
+      expect((await valuesOf(deleted!.id))[0]).toBe(777);
+      expect((await undo(table.id)).data.status).toBe('fulfilled');
+      expect((await valuesOf(primary!.id))[0]).toBe(original);
+    });
+
+    // A view that names a field the table does not have cannot be read.
+    it('leaves out of a view the pinyin sort of a text another window deleted, until it is back', async () => {
+      const { id: tableId, defaultViewId: viewId, records } = table;
+      const text = (await createField(tableId, { type: FieldType.SingleLineText })).data.id;
+      const [zhang, li, wang] = records.map(({ id }) => id);
+      await updateRecords(tableId, {
+        fieldKeyType: FieldKeyType.Id,
+        records: ['张', '李', '王'].map((name, i) => ({
+          id: records[i]!.id,
+          fields: { [text]: name },
+        })),
+      });
+      await updateViewSort(tableId, viewId!, {
+        sort: { sortObjs: [{ fieldId: text, order: SortFunc.Asc, collation: 'zh-pinyin' }] },
+      });
+      const listed = async () =>
+        (await getRecords(tableId, { viewId })).data.records.map(({ id }) => id);
+      expect(await listed()).toEqual([li, wang, zhang]);
+
+      await deleteField(tableId, table.fields[1]!.id);
+      const otherWindow = { headers: { [windowIdHeader]: 'win' + getRandomString(8) } };
+      await axios.delete(urlBuilder(DELETE_FIELD, { tableId, fieldId: text }), otherWindow);
+      expect((await undo(tableId)).data.status).toBe('fulfilled');
+      expect(await listed()).toEqual([zhang, li, wang]);
+      await updateViewGroup(tableId, viewId!, {
+        group: [{ fieldId: table.fields[0]!.id, order: SortFunc.Asc }],
+      });
+
+      const undone = await axios.post(
+        urlBuilder(OPERATION_UNDO, { tableId }),
+        undefined,
+        otherWindow
+      );
+      expect(undone.data.status).toBe('fulfilled');
+      expect((await getView(tableId, viewId!)).data.sort).toMatchObject({
+        sortObjs: [{ fieldId: text, order: SortFunc.Asc, collation: 'zh-pinyin' }],
+      });
+      expect(await listed()).toEqual([li, wang, zhang]);
+    });
+
+    it.each([
+      ['formula', 'number'],
+      ['number', 'formula'],
+    ])(
+      'drops a %s and %s delete before writing once its emptied values are gone',
+      async (first, second) => {
+        const [primary, number] = table.fields;
+        const recordId = table.records[0].id;
+        const formula = (
+          await createField(table.id, {
+            type: FieldType.Formula,
+            options: { expression: '1+1' },
+          })
+        ).data;
+        await updateRecord(table.id, recordId, {
+          fieldKeyType: FieldKeyType.Id,
+          record: { fields: { [number!.id]: 666, [primary!.id]: 'kept' } },
+        });
+        const ids: Record<string, string> = { formula: formula.id, number: number!.id };
+        await deleteFields(table.id, [ids[first]!, ids[second]!]);
+        await waitForTableTrashCount(table.id, 1);
+        await emptyTrash();
+        await heldTrash(2 * 86400);
+        await emptyTrash();
+        const fields = (await getFields(table.id)).data.map((field) => field.id);
+
+        expect((await undo(table.id)).data).toMatchObject({
+          status: 'failed',
+          errorCode: 'undo_redo.field_trash_values_missing',
+        });
+        expect((await getFields(table.id)).data.map((field) => field.id)).toEqual(fields);
+
+        expect((await undo(table.id)).data.status).toBe('empty');
+        expect((await valuesOf(primary!.id))[0]).toBe('kept');
+      }
+    );
   });
 
   it('should undo / redo convert field to formula field', async () => {

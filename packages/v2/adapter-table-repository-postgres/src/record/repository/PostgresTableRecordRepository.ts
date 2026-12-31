@@ -113,6 +113,7 @@ import {
 } from '../visitors';
 import { CellValueMutateVisitor } from '../visitors/CellValueMutateVisitor';
 import type { LinkExclusivityConstraint } from '../visitors/LinkExclusivityConstraintCollector';
+import { BeforeImageBuffer, UNBOUNDED_STREAM_BEFORE_IMAGE_LIMIT } from './BeforeImageBuffer';
 import { buildRecordWhereClause } from './buildRecordWhereClause';
 import type {
   IPostgresRecordMutationSnapshotCaptureService,
@@ -3928,7 +3929,10 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
           NonNullable<core.UpdateManyStreamResult['updatedRecords']>[number]
         > = [];
         const recordActorsByRecord = new Map<string, core.RecordActorAttribution>();
-        const beforeImageByRecordId = new Map<string, ComputedBeforeImageRecord>();
+        const isUnbounded = options?.unbounded ?? false;
+        const beforeImages = new BeforeImageBuffer(
+          isUnbounded ? UNBOUNDED_STREAM_BEFORE_IMAGE_LIMIT : undefined
+        );
         const allValueFieldIds = new Map<string, core.FieldId>();
         const allLinkFieldIds = new Map<string, core.FieldId>();
         const extraSeedMap = new Map<
@@ -4096,18 +4100,19 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
               ...batchImpactHint.valueFieldIds,
               ...batchImpactHint.linkFieldIds,
             ]);
-            const beforeImageCapturePlan = skipComputed
-              ? ok<BeforeImageCapturePlan, DomainError>({
-                  needsBeforeImage: false,
-                  trackedFields: [],
-                })
-              : await this.resolveBeforeImageCapturePlan(
-                  context,
-                  batchTable,
-                  batchChangedFieldIds,
-                  'update',
-                  normalizedBatchImpact
-                );
+            const beforeImageCapturePlan =
+              skipComputed || beforeImages.isOverLimit
+                ? ok<BeforeImageCapturePlan, DomainError>({
+                    needsBeforeImage: false,
+                    trackedFields: [],
+                  })
+                : await this.resolveBeforeImageCapturePlan(
+                    context,
+                    batchTable,
+                    batchChangedFieldIds,
+                    'update',
+                    normalizedBatchImpact
+                  );
             if (beforeImageCapturePlan.isErr()) {
               return err(beforeImageCapturePlan.error);
             }
@@ -4254,7 +4259,7 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
               const recordIdResult = core.RecordId.forLookup(row.record_id);
               if (recordIdResult.isErr()) return err(recordIdResult.error);
               const rawId = recordIdResult.value.toString();
-              recordActorsByRecord.set(rawId, readRecordActors(row));
+              if (!isUnbounded) recordActorsByRecord.set(rawId, readRecordActors(row));
               if (row.mutation_applied === false) {
                 unchangedSourceIds.push(rawId);
                 continue;
@@ -4462,26 +4467,25 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
             if (writtenOwnersResult.isErr()) return err(writtenOwnersResult.error);
             if (beforeImageCapturePlan.value.needsBeforeImage) {
               for (const update of batchUpdatedRecords) {
-                const recordIdKey = update.recordId.toString();
-                if (!beforeImageByRecordId.has(recordIdKey)) {
-                  beforeImageByRecordId.set(
-                    recordIdKey,
-                    buildBeforeImageFromTrackedValues(
-                      update.recordId,
-                      beforeImageCapturePlan.value.trackedFields,
-                      update.oldFieldValues
-                    )
-                  );
-                }
+                beforeImages.add(
+                  buildBeforeImageFromTrackedValues(
+                    update.recordId,
+                    beforeImageCapturePlan.value.trackedFields,
+                    update.oldFieldValues
+                  )
+                );
               }
             }
 
+            // Not before: the before image has the values as they are stored.
+            presentUpdatedUserValues(table, batchUpdatedRecords);
             totalUpdated += batchUpdatedRecords.length;
             batchSpan?.setAttribute('record.update.batchUpdatedCount', batchUpdatedRecords.length);
             options?.onBatchUpdated?.({
               batchIndex,
               updatedCount: batchUpdatedRecords.length,
               totalUpdated,
+              updatedRecords: batchUpdatedRecords,
             });
             batchIndex++;
             return ok(batchUpdatedRecords);
@@ -4504,7 +4508,7 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
             if (result.isErr()) {
               return err(result.error);
             }
-            updatedRecords.push(...result.value);
+            if (!isUnbounded) updatedRecords.push(...result.value);
           }
         } else {
           for (const batchResult of batches as Iterable<
@@ -4514,7 +4518,7 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
             if (result.isErr()) {
               return err(result.error);
             }
-            updatedRecords.push(...result.value);
+            if (!isUnbounded) updatedRecords.push(...result.value);
           }
         }
 
@@ -4546,7 +4550,7 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
                     affectedRecords,
                     impact,
                     extraSeedRecords,
-                    [...beforeImageByRecordId.values()],
+                    beforeImages.images(),
                     {
                       forceOutbox: true,
                       scheduleDispatchAfterCommit: true,
@@ -4560,7 +4564,7 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
                     affectedRecords,
                     impact,
                     extraSeedRecords,
-                    [...beforeImageByRecordId.values()],
+                    beforeImages.images(),
                     options?.orchestration
                   )
               : await this.runComputedUpdateManyByIds(
@@ -4569,7 +4573,7 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
                   affectedRecords,
                   impact,
                   extraSeedRecords,
-                  [...beforeImageByRecordId.values()],
+                  beforeImages.images(),
                   {
                     orchestration: options?.orchestration,
                     scopedPendingTableIds: options?.scopedPendingTableIds,
@@ -4582,8 +4586,11 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
           await this.touchTableMeta(context, table.id().toString(), actorId);
         }
 
-        presentUpdatedUserValues(table, updatedRecords);
-        return ok({ totalUpdated, updatedRecords, recordActorsByRecord });
+        return ok({
+          totalUpdated,
+          updatedRecords,
+          ...(isUnbounded ? {} : { recordActorsByRecord }),
+        });
       }.bind(this)
     );
   }

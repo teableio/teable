@@ -719,6 +719,7 @@ const sharedTables = {
   recordHistory: 'record_history',
   tableTrash: 'table_trash',
   recordTrashMember: 'record_trash_member',
+  fieldTrashRecord: 'field_trash_record',
   recordTrashAction: 'record_trash_action',
   recordTrashReceipt: 'record_trash_receipt',
   recordTrash: 'record_trash',
@@ -2489,6 +2490,7 @@ export class SpaceDataDbMigrationService {
       [sharedTables.recordHistory]: scoped('table_id', tableScopeIds),
       [sharedTables.tableTrash]: scoped('table_id', tableScopeIds),
       [sharedTables.recordTrashMember]: scoped('table_id', tableScopeIds),
+      [sharedTables.fieldTrashRecord]: scoped('table_id', tableScopeIds),
       [sharedTables.recordTrashAction]: scoped('table_id', tableScopeIds),
       [sharedTables.recordTrashReceipt]: scoped('table_id', tableScopeIds),
       [sharedTables.recordTrash]: scoped('table_id', tableScopeIds),
@@ -2695,16 +2697,18 @@ export class SpaceDataDbMigrationService {
 
       const deleteTriggerName = this.deltaDeleteTriggerName(job.id);
       const captureRelations = this.getDeltaCaptureRelations(inventory, sourceSchema);
-      const [hasSeeds, hasMembers, hasOrdering, hasCounters] = await Promise.all([
+      const [hasSeeds, hasMembers, hasOrdering, hasCounters, hasFieldValues] = await Promise.all([
         this.relationExists(client, sourceSchema, sharedTables.computedUpdateDeadLetterSeed),
         this.relationExists(client, sourceSchema, sharedTables.recordTrashMember),
         this.relationExists(client, sourceSchema, sharedTables.recordTrashAction),
         this.relationExists(client, sourceSchema, sharedTables.autoNumberCounter),
+        this.relationExists(client, sourceSchema, sharedTables.fieldTrashRecord),
       ]);
       const availableCaptureRelations = captureRelations.filter(
         (relation) =>
           (relation.tableName !== sharedTables.computedUpdateDeadLetterSeed || hasSeeds) &&
           (relation.tableName !== sharedTables.recordTrashMember || hasMembers) &&
+          (relation.tableName !== sharedTables.fieldTrashRecord || hasFieldValues) &&
           (![sharedTables.recordTrashAction, sharedTables.recordTrashReceipt].some(
             (name) => name === relation.tableName
           ) ||
@@ -2941,6 +2945,7 @@ export class SpaceDataDbMigrationService {
       row.tableName === sharedTables.recordHistory ||
       row.tableName === sharedTables.tableTrash ||
       row.tableName === sharedTables.recordTrashMember ||
+      row.tableName === sharedTables.fieldTrashRecord ||
       row.tableName === sharedTables.recordTrashAction ||
       row.tableName === sharedTables.recordTrashReceipt ||
       row.tableName === sharedTables.recordTrash ||
@@ -3009,6 +3014,11 @@ export class SpaceDataDbMigrationService {
     if (tableName === sharedTables.recordTrashMember) {
       return typeof payload.operation_id === 'string' && typeof payload.record_id === 'string'
         ? ['operation_id', 'record_id']
+        : null;
+    }
+    if (tableName === sharedTables.fieldTrashRecord) {
+      return typeof payload.trash_id === 'string' && typeof payload.record_id === 'string'
+        ? ['trash_id', 'record_id']
         : null;
     }
     if (tableName === sharedTables.computedUpdateDeadLetterSeed) {
@@ -5222,10 +5232,22 @@ export class SpaceDataDbMigrationService {
     for (const plan of this.buildSharedTableCountPlans(inventory, spaceId)) {
       const row = sharedRowsByTable.get(plan.table);
       if (!row) {
-        findings.push({
-          object: `shared:${plan.table}`,
-          reason: 'missing_shared_validation_row',
-        });
+        // The job can be from before this table: it copied nothing into it, so what a rollback
+        // would lose is what is there now.
+        const actualCount = await this.countRowsIfExists(
+          targetClient,
+          targetSchema,
+          plan.table,
+          plan.whereSql(targetSchema),
+          plan.bindings
+        );
+        if (actualCount > 0) {
+          findings.push({
+            object: `shared:${plan.table}`,
+            reason: 'missing_shared_validation_row',
+            actualCount,
+          });
+        }
         continue;
       }
 
@@ -5317,7 +5339,8 @@ export class SpaceDataDbMigrationService {
     const plans = this.buildPostSwitchSharedWritePlans(inventory, spaceId, switchedAt);
 
     for (const plan of plans) {
-      const count = await this.countRows(
+      // One the job validated is there, or its rows could not have been counted before this.
+      const count = await this.countRowsIfExists(
         targetClient,
         targetSchema,
         plan.table,
@@ -5367,6 +5390,7 @@ export class SpaceDataDbMigrationService {
     pushTableScoped(sharedTables.recordHistory);
     pushTableScoped(sharedTables.tableTrash);
     pushTableScoped(sharedTables.recordTrashMember);
+    pushTableScoped(sharedTables.fieldTrashRecord);
     pushTableScoped(sharedTables.recordTrash);
     pushTableScoped(sharedTables.recordRemovalTombstone);
     pushBaseScoped(sharedTables.computedUpdateOutbox);
@@ -5513,11 +5537,13 @@ export class SpaceDataDbMigrationService {
       sourceHasRecordTrashMember,
       sourceHasTrashOrdering,
       sourceHasAutoNumberCounter,
+      sourceHasFieldTrashRecord,
     ] = await Promise.all([
       this.relationExists(sourceClient, sourceSchema, sharedTables.computedUpdateDeadLetterSeed),
       this.relationExists(sourceClient, sourceSchema, sharedTables.recordTrashMember),
       this.relationExists(sourceClient, sourceSchema, sharedTables.recordTrashAction),
       this.relationExists(sourceClient, sourceSchema, sharedTables.autoNumberCounter),
+      this.relationExists(sourceClient, sourceSchema, sharedTables.fieldTrashRecord),
     ]).finally(() => sourceClient.destroy());
     const sharedPlanInput = {
       sourceUrl: sourceDataDb.url,
@@ -5534,6 +5560,7 @@ export class SpaceDataDbMigrationService {
       sourceHasRecordTrashMember,
       sourceHasTrashOrdering,
       sourceHasAutoNumberCounter,
+      sourceHasFieldTrashRecord,
       // Never copy source pause scopes into the target: they would freeze
       // computed updates after switch. Migration inserts its own pause row.
       includePauseScopes: false,
@@ -7515,6 +7542,14 @@ export class SpaceDataDbMigrationService {
       client,
       conflicts,
       internalSchema,
+      sharedTables.fieldTrashRecord,
+      inventory.sharedTableIds.length ? `"table_id" = ANY(?::text[])` : '',
+      [inventory.sharedTableIds]
+    );
+    await this.pushConflictCount(
+      client,
+      conflicts,
+      internalSchema,
       sharedTables.recordTrash,
       inventory.sharedTableIds.length ? `"table_id" = ANY(?::text[])` : '',
       [inventory.sharedTableIds]
@@ -8016,6 +8051,7 @@ export class SpaceDataDbMigrationService {
       [sharedTables.recordHistory, 2],
       [sharedTables.tableTrash, 3],
       [sharedTables.recordTrashMember, 2],
+      [sharedTables.fieldTrashRecord, 2],
       [sharedTables.recordTrashAction, 2],
       [sharedTables.recordTrashReceipt, 2],
       [sharedTables.recordTrash, 4],
@@ -8413,6 +8449,7 @@ export class SpaceDataDbMigrationService {
       sourceHasRecordTrashMember,
       sourceHasTrashOrdering,
       sourceHasAutoNumberCounter,
+      sourceHasFieldTrashRecord,
     ] = await Promise.all([
       this.relationExists(
         input.sourceClient,
@@ -8422,6 +8459,7 @@ export class SpaceDataDbMigrationService {
       this.relationExists(input.sourceClient, input.sourceSchema, sharedTables.recordTrashMember),
       this.relationExists(input.sourceClient, input.sourceSchema, sharedTables.recordTrashAction),
       this.relationExists(input.sourceClient, input.sourceSchema, sharedTables.autoNumberCounter),
+      this.relationExists(input.sourceClient, input.sourceSchema, sharedTables.fieldTrashRecord),
     ]);
     const countPlans = this.buildSharedTableCountPlans(input.inventory, input.spaceId);
     const relatedCountPlans = this.buildRelatedSharedTableCountPlans(
@@ -8435,6 +8473,7 @@ export class SpaceDataDbMigrationService {
       const sourceCountPromise =
         (plan.table === sharedTables.computedUpdateDeadLetterSeed && !sourceHasDeadLetterSeed) ||
         (plan.table === sharedTables.recordTrashMember && !sourceHasRecordTrashMember) ||
+        (plan.table === sharedTables.fieldTrashRecord && !sourceHasFieldTrashRecord) ||
         ([sharedTables.recordTrashAction, sharedTables.recordTrashReceipt].some(
           (name) => name === plan.table
         ) &&
@@ -8575,6 +8614,7 @@ export class SpaceDataDbMigrationService {
     pushTableScoped(sharedTables.recordHistory);
     pushTableScoped(sharedTables.tableTrash);
     pushTableScoped(sharedTables.recordTrashMember);
+    pushTableScoped(sharedTables.fieldTrashRecord);
     pushTableScoped(sharedTables.recordTrashAction);
     pushTableScoped(sharedTables.recordTrashReceipt);
     pushTableScoped(sharedTables.recordTrash);
@@ -8893,6 +8933,19 @@ export class SpaceDataDbMigrationService {
       )
     );
     return Number(rows[0]?.count ?? 0);
+  }
+
+  /** None in a table the database does not have: it was migrated last by an older version. */
+  private async countRowsIfExists(
+    client: IDataDbPreflightClient,
+    schema: string,
+    table: string,
+    whereSql: string,
+    bindings: unknown[]
+  ) {
+    return (await this.relationExists(client, schema, table))
+      ? await this.countRows(client, schema, table, whereSql, bindings)
+      : 0;
   }
 
   private async inspectSourceComputedDrain(

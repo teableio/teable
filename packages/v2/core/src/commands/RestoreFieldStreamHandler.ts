@@ -4,8 +4,17 @@ import type { Result } from 'neverthrow';
 
 import { ForeignTableLoaderService } from '../application/services/ForeignTableLoaderService';
 import { areRecordFieldValuesEqual } from '../application/services/RecordFieldValueEquality';
+import {
+  createStoredLinkFilter,
+  type StoredLinkFilter,
+} from '../application/services/storedLinkValues';
 import { TableQueryService } from '../application/services/TableQueryService';
 import { TableUpdateFlow } from '../application/services/TableUpdateFlow';
+import {
+  toUndoRedoStackAppendContext,
+  UndoRedoStackService,
+  type UndoRedoStackEntryInput,
+} from '../application/services/UndoRedoStackService';
 import { domainError, isDomainError, type DomainError } from '../domain/shared/DomainError';
 import { OffsetPagination } from '../domain/shared/pagination/OffsetPagination';
 import { PageLimit } from '../domain/shared/pagination/PageLimit';
@@ -114,7 +123,12 @@ type RestoredFieldsOutcome = {
   readonly restoredFieldIds: ReadonlyArray<string>;
   readonly deferredConstraints: ReadonlyArray<DeferredFieldConstraint>;
   readonly snapshotReferenceFieldIds: ReadonlyArray<string>;
+  /** Of the created fields, to record once the restore cannot be taken back any more. */
+  readonly undoEntry?: UndoRedoStackEntryInput;
 };
+
+const restoredFieldId = (field: unknown): string | undefined =>
+  field && typeof field === 'object' && 'id' in field ? String(field.id) : undefined;
 
 const normalizeRestoredCell = (value: unknown, fieldType: string | undefined): unknown => {
   if (value == null) return value;
@@ -156,6 +170,8 @@ export class RestoreFieldStreamApplicationService {
     private readonly foreignTableLoaderService: ForeignTableLoaderService,
     @inject(v2CoreTokens.domainWriteTransaction)
     private readonly domainWriteTransaction: Pick<IDomainWriteTransaction, 'withBatchTransaction'>,
+    @inject(v2CoreTokens.undoRedoService)
+    private readonly undoRedoStackService: Pick<UndoRedoStackService, 'appendEntry'>,
     @inject(v2CoreTokens.tableSchemaCoordination)
     private readonly tableSchemaCoordination: ITableSchemaCoordination = new NoopTableSchemaCoordination()
   ) {}
@@ -223,7 +239,7 @@ export class RestoreFieldStreamApplicationService {
 
     // A redo can recreate this trash row under the same id while the stream waits;
     // write only from the payload this stream read.
-    const currentTrashResult = await this.fieldTrashRepository.getFieldTrash(
+    const currentTrashResult = await this.fieldTrashRepository.getFieldTrashSnapshotText(
       context,
       command.tableId.toString(),
       command.trashId
@@ -234,7 +250,7 @@ export class RestoreFieldStreamApplicationService {
       );
       return;
     }
-    if (currentTrashResult.value.snapshot !== plan.trash.snapshot) {
+    if (currentTrashResult.value !== plan.trash.snapshot) {
       queue.push(
         this.createErrorEvent(
           domainError.conflict({
@@ -358,6 +374,10 @@ export class RestoreFieldStreamApplicationService {
       trashId: plan.trash.trashId,
       generation: plan.trash.generation,
     };
+    const filledFieldIds = [
+      ...plan.fields.flatMap((field) => restoredFieldId(field) ?? []),
+      ...(plan.trash.resumeFields?.keys() ?? []),
+    ];
     const deleteResult = plan.resumeRecords.length
       ? await this.domainWriteTransaction.withBatchTransaction(
           context,
@@ -387,11 +407,19 @@ export class RestoreFieldStreamApplicationService {
                 );
               }
             }
-            return this.fieldTrashRepository.deleteFieldTrashIfCurrent(tx, identity);
+            return this.fieldTrashRepository.deleteFieldTrashIfCurrent(
+              tx,
+              identity,
+              filledFieldIds
+            );
           },
           { scope: 'data' }
         )
-      : await this.fieldTrashRepository.deleteFieldTrashIfCurrent(context, identity);
+      : await this.fieldTrashRepository.deleteFieldTrashIfCurrent(
+          context,
+          identity,
+          filledFieldIds
+        );
     if (deleteResult.isErr()) {
       const rollback = await this.rollbackRestoredFields(context, restoredOutcome.createdFields);
       queue.push(
@@ -407,11 +435,25 @@ export class RestoreFieldStreamApplicationService {
       return;
     }
 
+    const recorded = restoredOutcome.undoEntry
+      ? await this.undoRedoStackService.appendEntry(
+          toUndoRedoStackAppendContext(context),
+          command.tableId,
+          restoredOutcome.undoEntry
+        )
+      : ok(undefined);
+    const updatedCount = restoreResult.value.updatedCount + plan.resumeRecords.length;
     queue.push(
-      this.createDoneEvent(
-        plan.totalCount,
-        restoreResult.value.updatedCount + plan.resumeRecords.length
-      )
+      recorded.isErr()
+        ? this.createErrorEvent(
+            recorded.error,
+            'finalizing',
+            -1,
+            plan.totalCount,
+            updatedCount,
+            updatedCount
+          )
+        : this.createDoneEvent(plan.totalCount, updatedCount)
     );
   }
 
@@ -440,7 +482,13 @@ export class RestoreFieldStreamApplicationService {
         command.tableId.toString(),
         command.trashId
       );
-      const liveIds = new Set(table.getFields().map((field) => field.id().toString()));
+      const liveIds = new Set<string>();
+      const liveDbNames = new Set<string>();
+      for (const field of table.getFields()) {
+        liveIds.add(field.id().toString());
+        const dbName = field.dbFieldName().andThen((name) => name.value());
+        if (dbName.isOk()) liveDbNames.add(dbName.value);
+      }
       const fields = trash.fields.filter(
         (field) =>
           !field || typeof field !== 'object' || !('id' in field) || !liveIds.has(String(field.id))
@@ -450,7 +498,7 @@ export class RestoreFieldStreamApplicationService {
           domainError.conflict({ message: 'All fields in this trash entry already exist' })
         );
       }
-      const fieldInputs = yield* service.normalizeRestoreFields(fields);
+      const fieldInputs = yield* service.normalizeRestoreFields(fields, liveDbNames);
       const writableIds = new Set<string>();
       for (const { id, type } of fieldInputs) {
         // Normalize first: legacy lookups have the type of the field they display.
@@ -490,7 +538,7 @@ export class RestoreFieldStreamApplicationService {
       const chunk = candidates.slice(i, i + EXISTING_RECORD_QUERY_CHUNK_SIZE);
       const ids: RecordId[] = [];
       for (const record of chunk) {
-        const id = RecordId.create(record.id);
+        const id = RecordId.forLookup(record.id);
         if (id.isErr()) return err(id.error);
         ids.push(id.value);
       }
@@ -580,6 +628,7 @@ export class RestoreFieldStreamApplicationService {
       },
       {
         linkStorageMode: 'trustedRehydrate',
+        undoEntry: 'returned',
         ...(restoreColumnMeta ? { restoreColumnMeta } : {}),
       }
     );
@@ -587,8 +636,18 @@ export class RestoreFieldStreamApplicationService {
       return err(createCommandResult.error);
     }
 
+    const createContext = snapshotReferenceFieldIds.length
+      ? {
+          ...context,
+          fieldReferenceRestore: {
+            tableId: table.id().toString(),
+            fieldIds: new Set(fields.flatMap((field) => field.id ?? [])),
+            dependentFieldIds: snapshotReferenceFieldIds,
+          },
+        }
+      : context;
     const createResult = await this.commandBus.execute<CreateFieldsCommand, CreateFieldsResult>(
-      context,
+      createContext,
       createCommandResult.value
     );
     if (createResult.isErr()) {
@@ -612,6 +671,7 @@ export class RestoreFieldStreamApplicationService {
       restoredFieldIds,
       deferredConstraints,
       snapshotReferenceFieldIds,
+      undoEntry: createResult.value.undoEntry,
     });
   }
 
@@ -770,7 +830,8 @@ export class RestoreFieldStreamApplicationService {
   }
 
   private normalizeRestoreFields(
-    fields: ReadonlyArray<unknown>
+    fields: ReadonlyArray<unknown>,
+    liveDbNames: ReadonlySet<string>
   ): Result<ReadonlyArray<ITableFieldInput>, DomainError> {
     const normalized: ITableFieldInput[] = [];
     for (const field of fields) {
@@ -778,7 +839,13 @@ export class RestoreFieldStreamApplicationService {
       if (result.isErr()) {
         return err(result.error);
       }
-      normalized.push(result.value);
+      // A replacement can own the old column. Let field creation allocate a free one in that case.
+      const input = result.value;
+      normalized.push(
+        input.dbFieldName && liveDbNames.has(input.dbFieldName)
+          ? { ...input, dbFieldName: undefined }
+          : input
+      );
     }
     return ok(normalized);
   }
@@ -1090,10 +1157,15 @@ export class RestoreFieldStreamApplicationService {
     let updatedCount = 0;
     let processedCount = 0;
     let batchIndex = 0;
+    const storedLinks = this.storedLinkFilters(table, records);
 
     for (let index = 0; index < records.length; index += command.batchSize) {
       const chunk = records.slice(index, index + command.batchSize);
-      const batchResult = this.buildUpdateBatch(table, chunk, command.batchSize);
+      const writable = await this.filterStoredLinks(context, storedLinks, chunk);
+      if (writable.isErr()) {
+        return err({ error: writable.error, batchIndex, processedCount, updatedCount });
+      }
+      const batchResult = this.buildUpdateBatch(table, writable.value, command.batchSize);
       if (batchResult.isErr()) {
         return err({ error: batchResult.error, batchIndex, processedCount, updatedCount });
       }
@@ -1130,6 +1202,48 @@ export class RestoreFieldStreamApplicationService {
     return ok({ updatedCount });
   }
 
+  /** Of the columns that are written; a table can have many other links. */
+  private storedLinkFilters(
+    table: Table,
+    records: ReadonlyArray<FieldTrashRepositoryPort.FieldTrashRecordSnapshot>
+  ): ReadonlyMap<string, StoredLinkFilter> {
+    const written = new Set(records.flatMap((record) => Object.keys(record.fields ?? {})));
+    const filters = new Map<string, StoredLinkFilter>();
+    for (const field of table.getFields()) {
+      const fieldId = field.id().toString();
+      if (!written.has(fieldId)) continue;
+      const filter = createStoredLinkFilter(
+        { tables: this.tableRepository, records: this.tableRecordQueryRepository },
+        field
+      );
+      if (filter) filters.set(fieldId, filter);
+    }
+    return filters;
+  }
+
+  private async filterStoredLinks(
+    context: ExecutionContextPort.IExecutionContext,
+    filters: ReadonlyMap<string, StoredLinkFilter>,
+    records: ReadonlyArray<FieldTrashRepositoryPort.FieldTrashRecordSnapshot>
+  ): Promise<
+    Result<ReadonlyArray<FieldTrashRepositoryPort.FieldTrashRecordSnapshot>, DomainError>
+  > {
+    let result = records;
+    for (const [fieldId, filter] of filters) {
+      const values = await filter(
+        context,
+        result.map((record) => record.fields?.[fieldId] ?? null)
+      );
+      if (values.isErr()) return err(values.error);
+      result = result.map((record, index) =>
+        record.fields && fieldId in record.fields
+          ? { ...record, fields: { ...record.fields, [fieldId]: values.value[index] } }
+          : record
+      );
+    }
+    return ok(result);
+  }
+
   private async filterExistingRecords(
     context: ExecutionContextPort.IExecutionContext,
     table: Table,
@@ -1137,7 +1251,7 @@ export class RestoreFieldStreamApplicationService {
   ): Promise<
     Result<ReadonlyArray<FieldTrashRepositoryPort.FieldTrashRecordSnapshot>, DomainError>
   > {
-    const recordIds = records.map((record) => RecordId.create(record.id));
+    const recordIds = records.map((record) => RecordId.forLookup(record.id));
     const invalidRecordId = recordIds.find((result) => result.isErr());
     if (invalidRecordId?.isErr()) {
       return err(invalidRecordId.error);
@@ -1200,6 +1314,7 @@ export class RestoreFieldStreamApplicationService {
     return this.buildUpdateItems(batch).andThen((updates) => {
       const [updateBatch] = table.updateRecordsStream(updates, {
         typecast: false,
+        stored: true,
         batchSize,
         maxBatchSize: batchSize,
       });
@@ -1213,7 +1328,7 @@ export class RestoreFieldStreamApplicationService {
     const updates: UpdateRecordItem[] = [];
 
     for (const record of batch) {
-      const recordId = RecordId.create(record.id);
+      const recordId = RecordId.forLookup(record.id);
       if (recordId.isErr()) {
         return err(recordId.error);
       }

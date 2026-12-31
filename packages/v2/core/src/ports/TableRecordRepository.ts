@@ -260,6 +260,8 @@ export interface UpdateManyStreamProgress {
   updatedCount: number;
   /** Total number of records updated so far */
   totalUpdated: number;
+  /** Those of this batch, as {@link UpdateManyStreamResult.updatedRecords} has them. */
+  updatedRecords: UpdateManyStreamResult['updatedRecords'];
 }
 
 /**
@@ -280,6 +282,14 @@ export interface UpdateManyStreamOptions {
 
   /** Callback invoked after each batch is updated */
   onBatchUpdated?: (progress: UpdateManyStreamProgress) => void;
+
+  /**
+   * For a stream that may have more than fits in memory. What a batch wrote is let go of once
+   * `onBatchUpdated` had it: `updatedRecords` of the result is empty, and `recordActorsByRecord`
+   * absent. The old values that conditional fields are matched by are kept only up to a limit.
+   * Past it there are none, and those fields are computed for all of their records.
+   */
+  unbounded?: boolean;
 
   /**
    * When true, computed field updates are deferred to a background worker

@@ -626,6 +626,21 @@ describe('v2 computed field updates (e2e)', () => {
         expectCellDisplay(afterRecords, 0, summaryFieldId, `B - ${ctx.testUser.name}`);
       });
 
+      const shanghaiMidnight = (value: unknown) => {
+        const local = new Intl.DateTimeFormat('en-GB', {
+          timeZone: 'Asia/Shanghai',
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+          hourCycle: 'h23',
+        }).formatToParts(new Date(value as string));
+        const parts = Object.fromEntries(local.map(({ type, value }) => [type, value]));
+        expect(`${parts.hour}:${parts.minute}:${parts.second}`).toBe('00:00:00');
+        return [Number(parts.month), Number(parts.day)];
+      };
+
       /**
        * Scenario: Formula field using DATETIME_PARSE referencing a date field.
        * A.date -> A.formula (DATETIME_PARSE(YEAR(TODAY()) & "-" & MONTH(date) & "-" & DAY(date)))
@@ -684,9 +699,7 @@ describe('v2 computed field updates (e2e)', () => {
         expect(beforeFormulaValue).not.toBeUndefined();
 
         // Verify the parsed date contains the month and day from the source date
-        const beforeParsed = new Date(beforeFormulaValue as string);
-        expect(beforeParsed.getUTCMonth()).toBe(8); // September = 8 (0-indexed)
-        expect(beforeParsed.getUTCDate()).toBe(15);
+        expect(shanghaiMidnight(beforeFormulaValue)).toEqual([9, 15]);
 
         ctx.testContainer.clearLogs();
 
@@ -720,9 +733,7 @@ describe('v2 computed field updates (e2e)', () => {
         expect(afterFormulaValue).not.toBeUndefined();
 
         // Verify the new parsed date contains the updated month and day
-        const afterParsed = new Date(afterFormulaValue as string);
-        expect(afterParsed.getUTCMonth()).toBe(11); // December = 11 (0-indexed)
-        expect(afterParsed.getUTCDate()).toBe(28);
+        expect(shanghaiMidnight(afterFormulaValue)).toEqual([12, 28]);
       });
       it('uses the formula timezone for TODAY at local midnight', async () => {
         const nameFieldId = createFieldId();
@@ -886,9 +897,10 @@ describe('v2 computed field updates (e2e)', () => {
           expect(formulaValue).not.toBeNull();
           expect(formulaValue).not.toBeUndefined();
 
-          const parsed = new Date(formulaValue as string);
-          expect(parsed.getUTCMonth()).toBe(testCase.expectedMonth);
-          expect(parsed.getUTCDate()).toBe(testCase.expectedDay);
+          expect(shanghaiMidnight(formulaValue)).toEqual([
+            testCase.expectedMonth + 1,
+            testCase.expectedDay,
+          ]);
         }
       });
 

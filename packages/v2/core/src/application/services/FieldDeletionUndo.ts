@@ -5,12 +5,40 @@ import {
   composeUndoRedoCommands,
   flattenUndoRedoCommands,
   type UndoRedoCommandData,
+  type UndoRedoCommandLeafData,
+  type UndoRedoFieldSnapshot,
 } from '../../ports/UndoRedoStore';
 import type { FieldDeletionPreparation } from './FieldDeletionPreparationService';
 
 export type RefreshFieldDeletionInverse = (
-  preparation: FieldDeletionPreparation
+  preparation: FieldDeletionPreparation,
+  /** Takes the place of the one there: the undo of a redo that wrote its trash row anew. */
+  recorded?: UndoRedoCommandData
 ) => Promise<Result<void, DomainError>>;
+
+/** The command with `change` made to its field snapshots; the same one when that changes none. */
+export const mapFieldSnapshots = (
+  command: UndoRedoCommandData,
+  change: (snapshot: UndoRedoFieldSnapshot) => UndoRedoFieldSnapshot
+): UndoRedoCommandData => {
+  let changed = false;
+  const changeOne = (snapshot: UndoRedoFieldSnapshot): UndoRedoFieldSnapshot => {
+    const next = change(snapshot);
+    changed ||= next !== snapshot;
+    return next;
+  };
+  const leaves = flattenUndoRedoCommands(command).map((leaf): UndoRedoCommandLeafData => {
+    if (leaf.type === 'ApplyFieldSnapshot') {
+      return { ...leaf, payload: { ...leaf.payload, snapshot: changeOne(leaf.payload.snapshot) } };
+    }
+    if (leaf.type === 'ApplyFieldSnapshots') {
+      const snapshots = leaf.payload.snapshots.map(changeOne);
+      return { ...leaf, payload: { ...leaf.payload, snapshots } };
+    }
+    return leaf;
+  });
+  return changed ? composeUndoRedoCommands(leaves) : command;
+};
 
 // The grid falls back to a count when deletion clears the explicit boundary.
 export const gridFrozenBoundary = (options: unknown): string | number => {
@@ -36,10 +64,7 @@ export const withFieldDeletionBoundaries = (
   }
 
   if (!refresh && !boundaries.size) return inverse;
-  let changed = false;
-  const leaves = flattenUndoRedoCommands(inverse).map((leaf) => {
-    if (leaf.type !== 'ApplyFieldSnapshot') return leaf;
-    const { snapshot } = leaf.payload;
+  return mapFieldSnapshots(inverse, (snapshot) => {
     let updated = false;
     const views = snapshot.views.map((view) => {
       const boundary = boundaries.get(view.viewId);
@@ -48,9 +73,6 @@ export const withFieldDeletionBoundaries = (
       updated = true;
       return { ...view, frozenBoundaryAfterDelete: after };
     });
-    if (!updated) return leaf;
-    changed = true;
-    return { ...leaf, payload: { ...leaf.payload, snapshot: { ...snapshot, views } } };
+    return updated ? { ...snapshot, views } : snapshot;
   });
-  return changed ? composeUndoRedoCommands(leaves) : inverse;
 };

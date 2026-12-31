@@ -78,6 +78,7 @@ export interface ConsequenceSummary {
   fields?: PreviewMeasure;
   views?: PreviewMeasure;
   cells?: PreviewMeasure;
+  clearedCells?: PreviewMeasure;
   linkChanges?: PreviewMeasure;
   hidden: boolean;
   preserved: boolean;
@@ -212,6 +213,7 @@ const describeConsequence = (effect: PreviewEffect): ConsequenceSummary => {
     fields: !hidden ? (effect.measures.fields ?? effect.measures.changedFields) : undefined,
     views: !hidden ? effect.measures.views : undefined,
     cells: !hidden ? effect.measures.affectedCells : undefined,
+    clearedCells: !hidden ? effect.measures.clearedCells : undefined,
     linkChanges: !hidden ? effect.measures.changedDependencies : undefined,
     hidden,
     preserved: effect.code === 'base.duplicate.link.same_space_preserved',
@@ -221,7 +223,7 @@ const describeConsequence = (effect: PreviewEffect): ConsequenceSummary => {
 const mergeConsequence = (existing: ConsequenceSummary, next: ConsequenceSummary) => {
   existing.names = [...new Set([...existing.names, ...next.names])];
   existing.hidden ||= next.hidden;
-  for (const label of ['fields', 'views', 'cells', 'linkChanges'] as const) {
+  for (const label of ['fields', 'views', 'cells', 'clearedCells', 'linkChanges'] as const) {
     const current = existing[label];
     const incoming = next[label];
     existing[label] = existing.hidden

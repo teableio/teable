@@ -32,7 +32,7 @@ import {
   type IExecutionContext,
   withoutTransaction,
 } from '../../ports/ExecutionContext';
-import type { IImportEventSpoolFactory } from '../../ports/ImportEventSpool';
+import type { IImportEventSpool, IImportEventSpoolFactory } from '../../ports/ImportEventSpool';
 import type {
   ILegacyEventDispatcher,
   LegacyEventDispatch,
@@ -80,6 +80,35 @@ type TransactionCommit<T> = Readonly<{
   tables?: ReadonlyMap<string, DomainWriteTable>;
 }>;
 
+/** What one attempt of a streamed write has collected. A retry starts over with a new one. */
+type CollectedStream = {
+  readonly spool: IImportEventSpool;
+  readonly recordTotals: ImportRecordBatchTotals;
+  readonly tables: Map<string, DomainWriteTable>;
+  readonly summaries: DomainEventSummary[];
+  awaitTargetCount: number;
+  backgroundTargetCount: number;
+  commitRequested: boolean;
+};
+
+/** A committed stream whose background handlers have not heard of it yet. */
+type WaitingDelivery = Readonly<{
+  operationId: string;
+  byteLength: number;
+  /** Tells them and disposes of the spool. A second call waits for the first one. */
+  deliver: () => Promise<void>;
+}>;
+
+const emptyStream = (spool: IImportEventSpool): CollectedStream => ({
+  spool,
+  recordTotals: new ImportRecordBatchTotals(),
+  tables: new Map(),
+  summaries: [],
+  awaitTargetCount: 0,
+  backgroundTargetCount: 0,
+  commitRequested: false,
+});
+
 const emptyPlan = (): PlannedWrite => ({
   messages: [],
   awaitDirectDeliveries: [],
@@ -97,6 +126,9 @@ const countTargets = (deliveries: ReadonlyArray<LegacyEventDispatch>): number =>
   deliveries.reduce((total, delivery) => total + delivery.targets.length, 0);
 
 export class DomainWriteTransaction implements IDomainWriteTransaction {
+  /** In the order of their commits. */
+  private readonly waitingDeliveries = new Set<WaitingDelivery>();
+
   constructor(
     private readonly unitOfWork: IUnitOfWork,
     private readonly codecRegistry: IProjectionMessageCodecRegistry,
@@ -364,7 +396,8 @@ export class DomainWriteTransaction implements IDomainWriteTransaction {
         })
       );
     }
-    if (!this.importEventSpoolFactory) {
+    const spoolFactory = this.importEventSpoolFactory;
+    if (!spoolFactory) {
       return err(
         domainError.infrastructure({
           code: 'import.event_spool_required',
@@ -375,19 +408,26 @@ export class DomainWriteTransaction implements IDomainWriteTransaction {
     const catalogResult = this.subscriptionCatalog.snapshot(context);
     if (catalogResult.isErr()) return err(catalogResult.error);
     const catalog = catalogResult.value;
-    const spoolResult = await this.importEventSpoolFactory.create();
+    await this.deliverOverLimit(
+      context.operationAttribution.operationId,
+      spoolFactory.waitingByteLimit
+    );
+    const spoolResult = await spoolFactory.create();
     if (spoolResult.isErr()) return err(spoolResult.error);
-    const spool = spoolResult.value;
-    const tableMap = new Map<string, DomainWriteTable>();
+    let stream = emptyStream(spoolResult.value);
+    let attempts = 0;
+    let isDeliveredLater = false;
     try {
-      const recordTotals = new ImportRecordBatchTotals();
-      const summaries: DomainEventSummary[] = [];
-      let awaitTargetCount = 0;
-      let backgroundTargetCount = 0;
-      let commitRequested = false;
       const transactionResult = await this.unitOfWork.withTransaction<T>(
         context,
         async (transactionContext) => {
+          if (attempts++ > 0) {
+            const nextSpool = await spoolFactory.create();
+            if (nextSpool.isErr()) return err(nextSpool.error);
+            await this.disposeSpool(stream.spool);
+            stream = emptyStream(nextSpool.value);
+          }
+          const { spool, recordTotals, summaries, tables: tableMap } = stream;
           if (!getUnitOfWorkTransaction(transactionContext, scope)) {
             return err(
               domainError.infrastructure({
@@ -438,8 +478,8 @@ export class DomainWriteTransaction implements IDomainWriteTransaction {
               const appended = await this.journal.append(transactionContext, plan.messages);
               if (appended.isErr()) return err(appended.error);
             }
-            awaitTargetCount += countTargets(plan.awaitDirectDeliveries);
-            backgroundTargetCount += countTargets(plan.backgroundDirectDeliveries);
+            stream.awaitTargetCount += countTargets(plan.awaitDirectDeliveries);
+            stream.backgroundTargetCount += countTargets(plan.backgroundDirectDeliveries);
             ordinal += events.length;
             for (const event of events) {
               summaries.push({
@@ -448,13 +488,13 @@ export class DomainWriteTransaction implements IDomainWriteTransaction {
               });
             }
           }
-          commitRequested = true;
+          stream.commitRequested = true;
           return result;
         },
-        { scope, retry: false }
+        { scope, retry: options.retry ?? false }
       );
       if (transactionResult.isErr()) {
-        if (!commitRequested) return err(transactionResult.error);
+        if (!stream.commitRequested) return err(transactionResult.error);
         // The callback succeeded, but the driver did not acknowledge its commit.
         // The caller must preserve the table until it can establish the outcome.
         const cause = transactionResult.error;
@@ -494,123 +534,210 @@ export class DomainWriteTransaction implements IDomainWriteTransaction {
         return ok({
           status: 'committed',
           value: transactionResult.value,
-          events: summaries,
+          events: stream.summaries,
           committed: true,
           finalizationError: committedError,
           directDelivery: {
             awaited: {
-              attemptedTargets: awaitTargetCount,
-              failedTargets: awaitTargetCount,
-              failureCodes: awaitTargetCount > 0 ? [committedError.code] : [],
+              attemptedTargets: stream.awaitTargetCount,
+              failedTargets: stream.awaitTargetCount,
+              failureCodes: stream.awaitTargetCount > 0 ? [committedError.code] : [],
             },
-            background: { scheduledTargets: 0, failedToScheduleTargets: backgroundTargetCount },
+            background: {
+              scheduledTargets: 0,
+              failedToScheduleTargets: stream.backgroundTargetCount,
+            },
           },
         });
       }
 
-      const awaited = { attemptedTargets: 0, failedTargets: 0, failureCodes: [] as string[] };
-      let scheduledTargets = 0;
-      const tasks: ExecutionContextBackgroundTask[] = [];
-      const dispatchContext: IExecutionContext = {
-        ...withoutTransaction(context),
-        // Consumers may schedule automation/task work again. Own and drain those closures
-        // before advancing the disk iterator; forwarding to the request queue retains all rows.
-        scheduleBackgroundTask: (task) => {
-          tasks.push(task);
-        },
-      };
-      let replayError: DomainError | undefined;
-      try {
+      let directDelivery: DomainWriteDirectDelivery;
+      if (options.deliverInBackground) {
+        const { awaited } = await this.replayStream(context, stream, catalog, ['await']);
+        isDeliveredLater = this.scheduleStreamReplay(context, stream, catalog);
+        const targetCount = stream.backgroundTargetCount;
+        directDelivery = {
+          awaited,
+          background: {
+            scheduledTargets: isDeliveredLater ? targetCount : 0,
+            failedToScheduleTargets: isDeliveredLater ? 0 : targetCount,
+          },
+        };
+      } else {
         // Match execute's ordering: finish all awaited targets before background targets.
-        // The private spool is replayable, so neither pass retains earlier event payloads.
-        replay: for (const mode of ['await', 'background'] as const) {
-          if ((mode === 'await' ? awaitTargetCount : backgroundTargetCount) === 0) continue;
-          for await (const batchResult of spool.read()) {
-            if (batchResult.isErr()) {
-              replayError = batchResult.error;
-              break replay;
-            }
-            for (const storedEvent of batchResult.value) {
-              const event = recordTotals.finalize(storedEvent);
-              const routingResult = catalog.resolve(event);
-              if (routingResult.isErr()) {
-                replayError = routingResult.error;
-                break replay;
-              }
-              const routing = routingResult.value;
-              const targets =
-                routing.directTargets.length ||
-                routing.sameTxTargets.length ||
-                routing.durableTargets.length
-                  ? routing.directTargets
-                  : uncataloguedLegacyDirectTargets(event);
-              const modeTargets = targets.filter((target) => target.dispatchMode === mode);
-              if (modeTargets.length === 0) continue;
-              const report = await this.dispatchLegacyWithTablesSafely(
-                dispatchContext,
-                [{ event, targets: modeTargets }],
-                tableMap
-              );
-              if (mode === 'await') {
-                awaited.attemptedTargets += report.attemptedTargets;
-                awaited.failedTargets += report.failedTargets;
-                for (const code of report.failureCodes) {
-                  if (!awaited.failureCodes.includes(code)) awaited.failureCodes.push(code);
-                }
-              } else {
-                scheduledTargets += modeTargets.length;
-              }
-              while (tasks.length > 0) {
-                const task = tasks.shift()!;
-                try {
-                  await task();
-                } catch (error) {
-                  this.logger.error('domain_event:legacy_background_task_failed', {
-                    errorType: error instanceof Error ? error.name : 'UnknownError',
-                    committed: true,
-                  });
-                }
-              }
-            }
-          }
-        }
-      } catch (error) {
-        replayError = domainError.fromUnknown(error, { code: 'import.event_replay_failed' });
-      }
-      if (replayError) {
-        // The data transaction has already committed. Never turn a delivery failure into a
-        // failed import (which would invite a duplicate retry or delete the imported table).
-        awaited.failedTargets += awaitTargetCount - awaited.attemptedTargets;
-        awaited.attemptedTargets = awaitTargetCount;
-        awaited.failureCodes.push('import.event_replay_failed');
-        this.logger.error('domain_event:import_event_replay_failed', {
-          errorCode: replayError.code,
-          committed: true,
-        });
+        directDelivery = await this.replayStream(context, stream, catalog, ['await', 'background']);
       }
       return ok({
         status: 'committed',
         value: transactionResult.value,
-        events: summaries,
+        events: stream.summaries,
         committed: true,
-        directDelivery: {
-          awaited,
-          background: {
-            scheduledTargets,
-            failedToScheduleTargets: backgroundTargetCount - scheduledTargets,
-          },
-        },
+        directDelivery,
       });
     } catch (error) {
       return err(domainError.fromUnknown(error, { code: 'import.event_transaction_failed' }));
     } finally {
+      if (!isDeliveredLater) await this.disposeSpool(stream.spool);
+    }
+  }
+
+  /** Whether a background task has taken over the spool, to dispose of it when it is done. */
+  private scheduleStreamReplay(
+    context: IExecutionContext,
+    stream: CollectedStream,
+    catalog: IDurableSubscriptionCatalogSnapshot
+  ): boolean {
+    if (stream.backgroundTargetCount === 0) return false;
+    let delivered: Promise<void> | undefined;
+    const deliverNow = async () => {
       try {
-        await spool.dispose();
-      } catch (error) {
-        this.logger.error('domain_event:import_event_spool_cleanup_failed', {
-          errorType: error instanceof Error ? error.name : 'UnknownError',
-        });
+        await this.replayStream(context, stream, catalog, ['background']);
+      } finally {
+        await this.disposeSpool(stream.spool);
+        this.waitingDeliveries.delete(delivery);
       }
+    };
+    const delivery: WaitingDelivery = {
+      operationId: context.operationAttribution.operationId,
+      byteLength: stream.spool.byteLength,
+      deliver: () => (delivered ??= deliverNow()),
+    };
+    this.waitingDeliveries.add(delivery);
+    try {
+      scheduleExecutionContextBackgroundTask(
+        this.backgroundTasks.context(withoutTransaction(context)),
+        delivery.deliver
+      );
+      return true;
+    } catch (error) {
+      this.waitingDeliveries.delete(delivery);
+      this.logger.error('domain_event:legacy_background_schedule_failed', {
+        errorType: error instanceof Error ? error.name : 'UnknownError',
+        targetCount: stream.backgroundTargetCount,
+        committed: true,
+      });
+      return false;
+    }
+  }
+
+  /**
+   * An undo of many columns commits one stream after another, while their handlers may be slower,
+   * or left to a host that calls them only after its response. So that not all of the streams pile
+   * up, the operation waits past a limit, and delivers itself what no task has begun with.
+   */
+  private async deliverOverLimit(operationId: string, limit: number): Promise<void> {
+    for (;;) {
+      const waiting = [...this.waitingDeliveries].filter(
+        (delivery) => delivery.operationId === operationId
+      );
+      const byteLength = waiting.reduce((total, delivery) => total + delivery.byteLength, 0);
+      if (!waiting[0] || byteLength <= limit) return;
+      await waiting[0].deliver();
+    }
+  }
+
+  /** The private spool is replayable, so no pass retains earlier event payloads. */
+  private async replayStream(
+    context: IExecutionContext,
+    stream: CollectedStream,
+    catalog: IDurableSubscriptionCatalogSnapshot,
+    modes: ReadonlyArray<'await' | 'background'>
+  ): Promise<DomainWriteDirectDelivery> {
+    const { awaitTargetCount, backgroundTargetCount } = stream;
+    const awaited = { attemptedTargets: 0, failedTargets: 0, failureCodes: [] as string[] };
+    let scheduledTargets = 0;
+    const tasks: ExecutionContextBackgroundTask[] = [];
+    const dispatchContext: IExecutionContext = {
+      ...withoutTransaction(context),
+      // Consumers may schedule automation/task work again. Own and drain those closures
+      // before advancing the disk iterator; forwarding to the request queue retains all rows.
+      scheduleBackgroundTask: (task) => {
+        tasks.push(task);
+      },
+    };
+    let replayError: DomainError | undefined;
+    try {
+      replay: for (const mode of modes) {
+        if ((mode === 'await' ? awaitTargetCount : backgroundTargetCount) === 0) continue;
+        for await (const batchResult of stream.spool.read()) {
+          if (batchResult.isErr()) {
+            replayError = batchResult.error;
+            break replay;
+          }
+          for (const storedEvent of batchResult.value) {
+            const event = stream.recordTotals.finalize(storedEvent);
+            const routingResult = catalog.resolve(event);
+            if (routingResult.isErr()) {
+              replayError = routingResult.error;
+              break replay;
+            }
+            const routing = routingResult.value;
+            const targets =
+              routing.directTargets.length ||
+              routing.sameTxTargets.length ||
+              routing.durableTargets.length
+                ? routing.directTargets
+                : uncataloguedLegacyDirectTargets(event);
+            const modeTargets = targets.filter((target) => target.dispatchMode === mode);
+            if (modeTargets.length === 0) continue;
+            const report = await this.dispatchLegacyWithTablesSafely(
+              dispatchContext,
+              [{ event, targets: modeTargets }],
+              stream.tables
+            );
+            if (mode === 'await') {
+              awaited.attemptedTargets += report.attemptedTargets;
+              awaited.failedTargets += report.failedTargets;
+              for (const code of report.failureCodes) {
+                if (!awaited.failureCodes.includes(code)) awaited.failureCodes.push(code);
+              }
+            } else {
+              scheduledTargets += modeTargets.length;
+            }
+            while (tasks.length > 0) {
+              const task = tasks.shift()!;
+              try {
+                await task();
+              } catch (error) {
+                this.logger.error('domain_event:legacy_background_task_failed', {
+                  errorType: error instanceof Error ? error.name : 'UnknownError',
+                  committed: true,
+                });
+              }
+            }
+          }
+        }
+      }
+    } catch (error) {
+      replayError = domainError.fromUnknown(error, { code: 'import.event_replay_failed' });
+    }
+    if (replayError) {
+      // The data transaction has already committed. Never turn a delivery failure into a
+      // failed import (which would invite a duplicate retry or delete the imported table).
+      awaited.failedTargets += awaitTargetCount - awaited.attemptedTargets;
+      awaited.attemptedTargets = awaitTargetCount;
+      awaited.failureCodes.push('import.event_replay_failed');
+      this.logger.error('domain_event:import_event_replay_failed', {
+        errorCode: replayError.code,
+        committed: true,
+      });
+    }
+    return {
+      awaited,
+      background: {
+        scheduledTargets,
+        failedToScheduleTargets: backgroundTargetCount - scheduledTargets,
+      },
+    };
+  }
+
+  private async disposeSpool(spool: IImportEventSpool): Promise<void> {
+    try {
+      await spool.dispose();
+    } catch (error) {
+      this.logger.error('domain_event:import_event_spool_cleanup_failed', {
+        errorType: error instanceof Error ? error.name : 'UnknownError',
+      });
     }
   }
 

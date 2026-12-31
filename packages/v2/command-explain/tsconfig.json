@@ -22,6 +22,7 @@
     "paths": {
       "@teable/v2-core": ["../core/src"],
       "@teable/v2-di": ["../di/src"],
+      "@teable/v2-adapter-repository-postgres": ["../adapter-repository-postgres/src"],
       "@teable/v2-adapter-table-repository-postgres": ["../adapter-table-repository-postgres/src"],
       "@teable/v2-adapter-record-repository-postgres": [
         "../adapter-record-repository-postgres/src"
@@ -39,6 +40,7 @@
     "./dist",
     "./coverage",
     "../core/src/**/*.spec.ts",
+    "../adapter-repository-postgres/src/**/*.spec.ts",
     "../adapter-record-repository-postgres/src/**/*.spec.ts",
     "../complexity/src/**/*.spec.ts"
   ],
@@ -46,6 +48,7 @@
     "src",
     "../core/src",
     "../di/src",
+    "../adapter-repository-postgres/src",
     "../adapter-table-repository-postgres/src",
     "../adapter-record-repository-postgres/src",
     "../postgres-schema/src",

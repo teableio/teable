@@ -29,6 +29,7 @@ import type { IClsStore } from '../../types/cls';
 import StorageAdapter from '../attachments/plugins/adapter';
 import { getPublicFullStorageUrl } from '../attachments/plugins/utils';
 import { AuditScope } from '../audit/audit-scope';
+import { isAdminSession } from '../auth/admin-session';
 import { UserService } from '../user/user.service';
 import { generateSecret } from './utils';
 
@@ -68,7 +69,7 @@ export class PluginService {
 
   /**
    * Ownership scope for viewing and configuring plugins in the developer center;
-   * instance admins also co-manage the system-seeded official plugins.
+   * instance admins, in their own session, also co-manage the system-seeded official plugins.
    *
    * Deliberately NOT used by regenerateSecret/submitPlugin/unpublishPlugin/delete:
    * official plugins' secret and status are re-asserted from env config on every
@@ -79,7 +80,7 @@ export class PluginService {
    */
   private manageablePluginCreatedBy() {
     const userId = this.cls.get('user.id');
-    return this.cls.get('user.isAdmin') ? { in: ['system', userId] } : userId;
+    return isAdminSession(this.cls) ? { in: ['system', userId] } : userId;
   }
 
   private convertToVo<
@@ -488,13 +489,20 @@ export class PluginService {
     });
     const userIds = res.map((r) => r.createdBy);
     const userMap = await this.getUserMap(userIds);
+    // Everyone who is signed in reads this list, so it names an author without the email of their
+    // account. Admins, who review the plugins, and the author still get it.
+    const emailReadableIds = new Set(
+      isAdminSession(this.cls) ? userIds : ['system', this.cls.get('user.id')]
+    );
+    const toAuthor = (id: string): IGetPluginCenterListVo[number]['createdBy'] =>
+      userMap[id] && !emailReadableIds.has(id) ? omit(userMap[id], 'email') : userMap[id];
     return res.map((r) =>
       nullsToUndefined({
         ...r,
         status: r.status as PluginStatus,
         logo: this.logoToVoValue(r.logo),
         i18n: r.i18n ? (JSON.parse(r.i18n) as IPluginI18n) : undefined,
-        createdBy: userMap[r.createdBy],
+        createdBy: toAuthor(r.createdBy),
         createdTime: r.createdTime?.toISOString(),
         lastModifiedTime: r.lastModifiedTime?.toISOString(),
       })

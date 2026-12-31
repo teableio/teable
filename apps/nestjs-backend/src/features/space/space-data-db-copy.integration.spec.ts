@@ -238,6 +238,13 @@ const createSharedTables = async (client: Client, schema: string) => {
       "record_id" text, "table_id" text, "created_time" timestamp, PRIMARY KEY ("operation_id", "record_id")
     )
   `);
+  await client.query(`
+    CREATE TABLE "${schema}"."field_trash_record" (
+      "trash_id" text REFERENCES "${schema}"."table_trash"("id") ON DELETE CASCADE,
+      "record_id" text, "table_id" text, "fields" jsonb, "created_time" timestamp,
+      PRIMARY KEY ("trash_id", "record_id")
+    )
+  `);
   await client.query(`CREATE TABLE "${schema}".record_trash_action (
     table_id text, id text, sequence bigint, kind text, actor_id text, window_id text, state text,
     fence text, lease_until timestamp, finished_at timestamp, result jsonb, PRIMARY KEY(table_id,id))`);
@@ -614,6 +621,11 @@ const seedSourceData = async (client: Client) => {
   await client.query(
     `INSERT INTO "public"."record_trash_member"(operation_id, record_id, table_id, created_time)
       VALUES ('tt1','rec1',$1,now()), ('tt1','rec2',$1,now()), ('tt2','rec9','tblother',now())`,
+    [tableId]
+  );
+  await client.query(
+    `INSERT INTO "public"."field_trash_record"(trash_id, record_id, table_id, fields, created_time)
+      VALUES ('tt1','rec1',$1,'{"fld1":"A"}'::jsonb,now()), ('tt2','rec9','tblother','{}'::jsonb,now())`,
     [tableId]
   );
   await client.query(
@@ -1549,6 +1561,12 @@ describeWithPostgres('SpaceDataDbCopyService integration', () => {
             table_id: tableId,
           }))
         );
+        const fieldValues = await target.query(
+          `SELECT trash_id, record_id, table_id, fields FROM "${targetSchema}"."field_trash_record"`
+        );
+        expect(fieldValues.rows).toEqual([
+          { trash_id: 'tt1', record_id: 'rec1', table_id: tableId, fields: { fld1: 'A' } },
+        ]);
         const receipts =
           await target.query(`SELECT a.sequence::int, a.result, r.deletion_id, r.record_id, r.outcome
           FROM "${targetSchema}".record_trash_action a JOIN "${targetSchema}".record_trash_receipt r

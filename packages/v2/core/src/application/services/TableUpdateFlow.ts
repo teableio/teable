@@ -133,6 +133,11 @@ type TableUpdateFlowHooks = {
   // post-persist work must stay behind the repository method boundary and flow
   // back out as aggregate domain events on the returned table.
   prepare?: TableUpdateFlowHook;
+  /**
+   * Runs in the data transaction before the physical schema changes, so it still sees the
+   * columns the update drops. A metadata-only attempt has no data phase and skips it.
+   */
+  beforeSchemaUpdate?: (context: IExecutionContext) => Promise<Result<void, DomainError>>;
   afterPersist?: TableUpdateFlowHook;
 };
 
@@ -345,6 +350,9 @@ export class TableUpdateFlow {
                     mutateSpec
                   );
                 } else {
+                  if (options?.hooks?.beforeSchemaUpdate) {
+                    yield* await options.hooks.beforeSchemaUpdate(transactionContext);
+                  }
                   attemptTable = yield* await schemaRepository.update(
                     transactionContext,
                     attemptTable,

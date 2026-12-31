@@ -1,4 +1,8 @@
 import type { FormulaCompileBudget } from './FormulaCompileBudget';
+
+export const validationSchemaSql = (schema = 'public'): string =>
+  schema === 'public' ? 'public' : `"${schema.replaceAll('"', '""')}"`;
+
 /**
  * PostgreSQL type validation types supported by the strategy.
  */
@@ -20,6 +24,9 @@ export type PgValidationType =
  * ensuring consistent semantics between PG15 and PG16.
  */
 export interface IPgTypeValidationStrategy {
+  /** Quoted data schema for migration-owned helpers on every PostgreSQL version. */
+  readonly schemaSql: string;
+
   /**
    * Returns a SQL expression that evaluates to TRUE if valueSql can be safely cast to the target type.
    *

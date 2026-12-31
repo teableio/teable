@@ -10,6 +10,6 @@
     "jsxFragmentFactory": "",
     "paths": {}
   },
-  "exclude": ["**/*.stories.tsx", "**/*.stories.mdx", ".storybook/**", "**/*spec.ts"],
+  "exclude": ["**/*spec.ts"],
   "include": ["./src"]
 }

@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { createV2PostgresDb } from '@teable/v2-adapter-db-postgres-pg';
 import {
   BaseId,
@@ -118,6 +119,14 @@ describe('native PostgreSQL computed formula plan gate', () => {
     await sql`SET lock_timeout = '2s'`.execute(db);
     await sql`SET jit = off`.execute(db);
     await sql.raw(`CREATE SCHEMA "${schema}"`).execute(db);
+    const migration = new URL(
+      '../../../../../../db-data-prisma/prisma/migrations/20261230141500_add_data_valid_regex/migration.sql',
+      import.meta.url
+    );
+    await db.transaction().execute(async (tx) => {
+      await sql.raw(`SET LOCAL search_path TO "${schema}"`).execute(tx);
+      await sql.raw(await readFile(migration, 'utf8')).execute(tx);
+    });
   });
 
   afterAll(async () => {
@@ -157,7 +166,7 @@ describe('native PostgreSQL computed formula plan gate', () => {
       )
       .execute(db);
     await sql.raw(`ANALYZE "${schema}"."${tableId}"`).execute(db);
-    const selected = new SameTableBatchQueryBuilder(db, new Pg16TypeValidationStrategy())
+    const selected = new SameTableBatchQueryBuilder(db, new Pg16TypeValidationStrategy(schema))
       .build({
         table,
         fieldLevels: (levels ?? formulas.map((_, index) => [index])).map((indices, level) => ({

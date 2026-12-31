@@ -25,6 +25,7 @@ import {
   getTableMetaWithBaseCached,
 } from '../../utils/meta-ancestry-cache';
 import { sharePasswordHashMatches } from '../../utils/share-password-hash';
+import { collaboratorHeldBy, isCollaboratorHeldBy } from '../collaborator/collaborator-principals';
 import { CollaboratorModel } from '../model/collaborator';
 import { TemplateModel } from '../model/template';
 import { isAdminSession } from './admin-session';
@@ -90,26 +91,31 @@ export class PermissionService {
   // Robot identities are shared by every app/automation token, so a collaborator
   // row for them would grant every tenant at once and never counts here; their
   // only authority is the tempAuthBaseId handled in getPermissionByBaseId.
-  async getSpaceCollaborators(spaceId: string, principalId: string[]) {
-    const collaborators = await this.collaboratorModel.getCollaboratorRawByResourceId(spaceId);
-    return collaborators.filter(
-      (collaborator) =>
-        principalId.includes(collaborator.principalId) && !isRobot(collaborator.principalId)
-    );
+  async getSpaceCollaborators(spaceId: string, userId: string, departmentIds?: string[]) {
+    return this.getCollaboratorsHeldBy(spaceId, userId, departmentIds);
   }
 
-  async getBaseCollaborators(baseId: string, principalId: string[]) {
-    const collaborators = await this.collaboratorModel.getCollaboratorRawByResourceId(baseId);
+  async getBaseCollaborators(baseId: string, userId: string, departmentIds?: string[]) {
+    return this.getCollaboratorsHeldBy(baseId, userId, departmentIds);
+  }
+
+  private async getCollaboratorsHeldBy(
+    resourceId: string,
+    userId: string,
+    departmentIds?: string[]
+  ) {
+    const collaborators = await this.collaboratorModel.getCollaboratorRawByResourceId(resourceId);
     return collaborators.filter(
       (collaborator) =>
-        principalId.includes(collaborator.principalId) && !isRobot(collaborator.principalId)
+        isCollaboratorHeldBy(collaborator, userId, departmentIds) &&
+        !isRobot(collaborator.principalId)
     );
   }
 
   async getRoleBySpaceId(spaceId: string, includeInactiveResource?: boolean) {
     const userId = this.cls.get('user.id');
     const departmentIds = this.getDepartmentIds();
-    const collaborators = await this.getSpaceCollaborators(spaceId, [...departmentIds, userId]);
+    const collaborators = await this.getSpaceCollaborators(spaceId, userId, departmentIds);
     const space = await getSpaceCached(this.cls, this.prismaService, spaceId);
     if (!space) {
       throw new CustomHttpException(
@@ -143,7 +149,7 @@ export class PermissionService {
     const departmentIds = this.getDepartmentIds();
     const userId = this.cls.get('user.id');
 
-    const collaborators = await this.getBaseCollaborators(baseId, [...departmentIds, userId]);
+    const collaborators = await this.getBaseCollaborators(baseId, userId, departmentIds);
     if (!collaborators.length) {
       return null;
     }
@@ -153,9 +159,7 @@ export class PermissionService {
   async getOAuthAccessBy(userId: string) {
     const departmentIds = this.getDepartmentIds();
     const collaborators = await this.prismaService.txClient().collaborator.findMany({
-      where: {
-        principalId: { in: [...departmentIds, userId] },
-      },
+      where: collaboratorHeldBy(userId, departmentIds),
       select: { roleName: true, resourceId: true, resourceType: true },
     });
 

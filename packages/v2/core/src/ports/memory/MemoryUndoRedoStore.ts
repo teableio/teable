@@ -431,6 +431,29 @@ export class MemoryUndoRedoStore implements IUndoRedoStore {
     return ok(undefined);
   }
 
+  async discard(
+    scope: UndoScope,
+    token: string,
+    withOlder = false
+  ): Promise<Result<void, DomainError>> {
+    const state = this.getState(scope);
+    const reservation = state.reservation;
+    if (!reservation || reservation.token !== token || !this.isLiveReservation(reservation)) {
+      return err(reservationConflict('Undo/redo reservation token does not match'));
+    }
+    if (reservation.executionStatus === 'succeeded' || reservation.executedLeafIndex > 0) {
+      return err(reservationConflict('Started undo/redo reservation cannot be discarded'));
+    }
+    const startIndex = Math.min(state.cursor, reservation.cursorAfterCommit);
+    const firstIndex = withOlder ? 0 : startIndex;
+    state.entries.splice(firstIndex, startIndex - firstIndex + reservation.entryCount);
+    state.cursor = firstIndex;
+    state.reservation = undefined;
+    delete state.redoRetryOperationId;
+    state.revision += 1;
+    return ok(undefined);
+  }
+
   private async reserveAndCommit(
     scope: UndoScope,
     mode: UndoRedoReplayMode

@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/naming-convention */
 import { ForbiddenException, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { getPermissions, IdPrefix, isRobot, TemplatePermissions, type Action } from '@teable/core';
-import { CollaboratorType } from '@teable/openapi';
+import { CollaboratorType, PrincipalType } from '@teable/openapi';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import { sql, type Kysely } from 'kysely';
 import { jsonArrayFrom } from 'kysely/helpers/postgres';
@@ -76,7 +76,8 @@ async function readAdmissionMetadata(
   internal: boolean
 ) {
   // Robot IDs are shared across tenants and must never gain authority from collaborator rows.
-  const principalIds = [principal.actorId, ...principal.departmentIds].filter((id) => !isRobot(id));
+  const userIds = [principal.actorId].filter((id) => !isRobot(id));
+  const departmentIds = principal.departmentIds.filter((id) => !isRobot(id));
   return db
     .selectFrom('base as b')
     .innerJoin('space as s', 's.id', 'b.space_id')
@@ -132,8 +133,20 @@ async function readAdmissionMetadata(
           .selectFrom('collaborator as c')
           .select(['c.resource_id as resourceId', 'c.role_name as roleName'])
           .where('c.resource_id', 'in', [eb.ref('b.id'), eb.ref('s.id')])
-          .where('c.principal_id', 'in', principalIds.length ? principalIds : [''])
-          .where(sql<boolean>`${!internal && principalIds.length > 0}`)
+          // A user id only matches a user row and a department id a department row.
+          .where((q) =>
+            q.or([
+              q.and([
+                q('c.principal_type', '=', PrincipalType.User),
+                q('c.principal_id', 'in', userIds.length ? userIds : ['']),
+              ]),
+              q.and([
+                q('c.principal_type', '=', PrincipalType.Department),
+                q('c.principal_id', 'in', departmentIds.length ? departmentIds : ['']),
+              ]),
+            ])
+          )
+          .where(sql<boolean>`${!internal}`)
       ).as('roles'),
       eb
         .exists(
@@ -143,9 +156,17 @@ async function readAdmissionMetadata(
             .where(sql<boolean>`${Boolean(principal.accessTokenId)}`)
             .where((q) =>
               q.or([
-                q('consent.principal_id', '=', q.ref('token.user_id')),
+                q.and([
+                  q('consent.principal_type', '=', PrincipalType.User),
+                  q('consent.principal_id', '=', q.ref('token.user_id')),
+                ]),
                 ...(principal.departmentIds.length
-                  ? [q('consent.principal_id', 'in', [...principal.departmentIds])]
+                  ? [
+                      q.and([
+                        q('consent.principal_type', '=', PrincipalType.Department),
+                        q('consent.principal_id', 'in', [...principal.departmentIds]),
+                      ]),
+                    ]
                   : []),
               ])
             )

@@ -7731,6 +7731,92 @@ describe('SpaceDataDbMigrationService', () => {
     );
   });
 
+  describe('of a job from before the values of deleted fields had a table', () => {
+    /** What the rollback proof finds, with `values` in that table now, or without one. */
+    const inspect = async (values: number | undefined, trash = 3) => {
+      const countOf = (sql: string) => {
+        const isSince = sql.includes('> ?::timestamp');
+        if (sql.includes('"field_trash_record"')) {
+          if (values === undefined) throw new Error('relation "field_trash_record" does not exist');
+          return values;
+        }
+        if (sql.includes('"table_trash"') && !isSince) return trash;
+        return 0;
+      };
+      targetClient.raw.mockImplementation((sql: string, bindings?: unknown[]) => {
+        if (sql.includes('to_regclass')) {
+          const isThere =
+            values !== undefined || !String(bindings?.[0]).includes('field_trash_record');
+          return { rows: [{ exists: isThere }] };
+        }
+        return { rows: sql.includes('COUNT(*)') ? [{ count: String(countOf(sql)) }] : [] };
+      });
+      const validated = [
+        'record_history',
+        'record_trash_member',
+        'record_trash_action',
+        'record_trash_receipt',
+        'record_trash',
+        'record_removal_tombstone',
+      ].map((table) => ({ object: `shared:${table}`, sourceCount: 0, targetCount: 0 }));
+      const service = createService() as unknown as {
+        inspectPostSwitchRollbackProof: (job: unknown) => Promise<{
+          eligible: boolean;
+          findings: unknown[];
+        }>;
+      };
+      return await service.inspectPostSwitchRollbackProof({
+        id: 'sdmjxxx',
+        spaceId: 'spcxxx',
+        completedAt: new Date('2026-05-06T00:10:00.000Z'),
+        targetInternalSchema: internalSchema,
+        inventory: {
+          baseIds: [],
+          tableIds: ['tblxxx'],
+          sharedTableIds: ['tblxxx'],
+          dbTableNames: [],
+          physicalSchemas: [],
+        },
+        validationStats: {
+          baseSchemas: [],
+          sharedTables: [
+            { object: 'shared:table_trash', sourceCount: 3, targetCount: 3 },
+            ...validated,
+          ],
+        },
+        targetConnection: { encryptedUrl: encryptDataDbUrl(dataUrl) },
+      });
+    };
+
+    it.each([
+      ['has no such table yet', undefined],
+      ['has nothing of the space in it', 0],
+    ])('can roll back when the target %s', async (_what, values) => {
+      await expect(inspect(values)).resolves.toMatchObject({ eligible: true, findings: [] });
+    });
+
+    it('cannot when values were written there since', async () => {
+      await expect(inspect(2)).resolves.toMatchObject({
+        eligible: false,
+        findings: [
+          {
+            object: 'shared:field_trash_record',
+            reason: 'missing_shared_validation_row',
+            actualCount: 2,
+          },
+          { object: 'shared:field_trash_record', reason: 'post_switch_timestamp_rows', count: 2 },
+        ],
+      });
+    });
+
+    it('cannot when another table has changed since', async () => {
+      await expect(inspect(0, 4)).resolves.toMatchObject({
+        eligible: false,
+        findings: [{ object: 'shared:table_trash', reason: 'row_count_changed' }],
+      });
+    });
+  });
+
   it('stops the runner before physical copy when cancellation is observed at a checkpoint', async () => {
     prismaService.spaceDataDbMigrationJob.findFirst
       .mockResolvedValueOnce(null)

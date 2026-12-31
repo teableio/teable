@@ -90,4 +90,12 @@ export class NoopUndoRedoStore implements IUndoRedoStore {
   ): Promise<Result<void, DomainError>> {
     return ok(undefined);
   }
+
+  async discard(
+    _scope: UndoScope,
+    _token: string,
+    _withOlder?: boolean
+  ): Promise<Result<void, DomainError>> {
+    return ok(undefined);
+  }
 }

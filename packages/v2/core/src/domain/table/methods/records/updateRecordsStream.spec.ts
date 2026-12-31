@@ -55,6 +55,24 @@ describe('updateRecordsStream', () => {
     expect(batchSizes).toEqual([500, 500]);
   });
 
+  it.each([
+    ['as they are when they come from the storage', true, '  padded '],
+    ['like a new edit otherwise', false, 'padded'],
+  ])('takes values %s', (_what, stored, expected) => {
+    const table = buildTable(1);
+    const field = table.getFields()[0]!;
+    const updates = [
+      {
+        recordId: RecordId.create(`rec${'0'.repeat(16)}`)._unsafeUnwrap(),
+        fieldValues: new Map([[field.id().toString(), '  padded ']]),
+      },
+    ];
+
+    const [batch] = [...table.updateRecordsStream(updates, { stored })];
+    const [update] = batch!._unsafeUnwrap();
+    expect(update!.record.fields().get(field.id())?.toValue()).toBe(expected);
+  });
+
   it('supports a 1k-row cap for narrow explicit bulk updates', () => {
     const table = buildTable(20);
     const fieldId = table.getFields()[0]!.id().toString();

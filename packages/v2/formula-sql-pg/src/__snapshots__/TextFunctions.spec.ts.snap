@@ -3507,7 +3507,7 @@ exports[`text functions > 'RegExpReplace' with 'attachment' 1`] = `
   "sql": "(WITH "__formula_1" AS MATERIALIZED (SELECT REGEXP_REPLACE((
       SELECT string_agg(COALESCE(elem->>'title', elem->>'name', elem #>> '{}'), ', ' ORDER BY ord)
       FROM jsonb_array_elements(COALESCE(NULLIF(("t"."Attachment")::jsonb, 'null'::jsonb), '[]'::jsonb)) WITH ORDINALITY AS _jae(elem, ord)
-    ), '1', 'x', 'g') AS value) SELECT (SELECT value FROM "__formula_1"))",
+    ), public.teable_valid_regex('1'), 'x', 'g') AS value) SELECT (SELECT value FROM "__formula_1"))",
 }
 `;
 
@@ -3526,7 +3526,7 @@ exports[`text functions > 'RegExpReplace' with 'autoNumber' 1`] = `
     },
   },
   "result": "x",
-  "sql": "REGEXP_REPLACE(("t"."AutoNumber")::text, '1', 'x', 'g')",
+  "sql": "REGEXP_REPLACE(("t"."AutoNumber")::text, public.teable_valid_regex('1'), 'x', 'g')",
 }
 `;
 
@@ -3545,7 +3545,7 @@ exports[`text functions > 'RegExpReplace' with 'button' 1`] = `
     },
   },
   "result": null,
-  "sql": "REGEXP_REPLACE(NULL::text, '1', 'x', 'g')",
+  "sql": "REGEXP_REPLACE(NULL::text, public.teable_valid_regex('1'), 'x', 'g')",
 }
 `;
 
@@ -3564,7 +3564,7 @@ exports[`text functions > 'RegExpReplace' with 'checkbox' 1`] = `
     },
   },
   "result": "true",
-  "sql": "REGEXP_REPLACE(("t"."Checkbox")::text, '1', 'x', 'g')",
+  "sql": "REGEXP_REPLACE(("t"."Checkbox")::text, public.teable_valid_regex('1'), 'x', 'g')",
 }
 `;
 
@@ -3612,7 +3612,7 @@ exports[`text functions > 'RegExpReplace' with 'conditionalLookup' 1`] = `
       END
     ELSE to_jsonb((("t"."ConditionalLookupType")))
   END) AS v) AS _lkp)) WITH ORDINALITY AS _jae(elem, ord)
-    ), '1', 'x', 'g') AS value) SELECT (SELECT value FROM "__formula_0"))",
+    ), public.teable_valid_regex('1'), 'x', 'g') AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
 `;
 
@@ -3634,7 +3634,7 @@ exports[`text functions > 'RegExpReplace' with 'conditionalRollup' 1`] = `
     },
   },
   "result": null,
-  "sql": "REGEXP_REPLACE(trim(to_char(("t"."ConditionalRollupType")::numeric, '999999990D00')), '1', 'x', 'g')",
+  "sql": "REGEXP_REPLACE(trim(to_char(("t"."ConditionalRollupType")::numeric, '999999990D00')), public.teable_valid_regex('1'), 'x', 'g')",
 }
 `;
 
@@ -3656,7 +3656,7 @@ exports[`text functions > 'RegExpReplace' with 'createdBy' 1`] = `
     WHEN jsonb_typeof(to_jsonb("t"."CreatedBy")) = 'object' THEN COALESCE(to_jsonb("t"."CreatedBy")->>'title', to_jsonb("t"."CreatedBy")->>'name', to_jsonb("t"."CreatedBy") #>> '{}')
     WHEN jsonb_typeof(to_jsonb("t"."CreatedBy")) = 'array' THEN NULL
     ELSE to_jsonb("t"."CreatedBy") #>> '{}'
-  END) AS value) SELECT REGEXP_REPLACE((SELECT value FROM "__formula_0"), '1', 'x', 'g'))",
+  END) AS value) SELECT REGEXP_REPLACE((SELECT value FROM "__formula_0"), public.teable_valid_regex('1'), 'x', 'g'))",
 }
 `;
 
@@ -3679,7 +3679,7 @@ exports[`text functions > 'RegExpReplace' with 'createdTime' 1`] = `
     },
   },
   "result": "0000/0x/00 00:00",
-  "sql": "REGEXP_REPLACE(TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), '1', 'x', 'g')",
+  "sql": "REGEXP_REPLACE(TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), public.teable_valid_regex('1'), 'x', 'g')",
 }
 `;
 
@@ -3702,7 +3702,7 @@ exports[`text functions > 'RegExpReplace' with 'date' 1`] = `
     },
   },
   "result": "2024/02/03 00:00",
-  "sql": "REGEXP_REPLACE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), '1', 'x', 'g')",
+  "sql": "REGEXP_REPLACE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), public.teable_valid_regex('1'), 'x', 'g')",
 }
 `;
 
@@ -3724,7 +3724,7 @@ exports[`text functions > 'RegExpReplace' with 'formula' 1`] = `
     },
   },
   "result": "x0.00",
-  "sql": "REGEXP_REPLACE(trim(to_char((10)::numeric, '999999990D00')), '1', 'x', 'g')",
+  "sql": "REGEXP_REPLACE(trim(to_char((10)::numeric, '999999990D00')), public.teable_valid_regex('1'), 'x', 'g')",
 }
 `;
 
@@ -3746,7 +3746,7 @@ exports[`text functions > 'RegExpReplace' with 'lastModifiedBy' 1`] = `
     WHEN jsonb_typeof(to_jsonb("t"."LastModifiedBy")) = 'object' THEN COALESCE(to_jsonb("t"."LastModifiedBy")->>'title', to_jsonb("t"."LastModifiedBy")->>'name', to_jsonb("t"."LastModifiedBy") #>> '{}')
     WHEN jsonb_typeof(to_jsonb("t"."LastModifiedBy")) = 'array' THEN NULL
     ELSE to_jsonb("t"."LastModifiedBy") #>> '{}'
-  END) AS value) SELECT REGEXP_REPLACE((SELECT value FROM "__formula_0"), '1', 'x', 'g'))",
+  END) AS value) SELECT REGEXP_REPLACE((SELECT value FROM "__formula_0"), public.teable_valid_regex('1'), 'x', 'g'))",
 }
 `;
 
@@ -3769,7 +3769,7 @@ exports[`text functions > 'RegExpReplace' with 'lastModifiedTime' 1`] = `
     },
   },
   "result": "0000/0x/00 00:00",
-  "sql": "REGEXP_REPLACE(TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), '1', 'x', 'g')",
+  "sql": "REGEXP_REPLACE(TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), public.teable_valid_regex('1'), 'x', 'g')",
 }
 `;
 
@@ -3788,7 +3788,7 @@ exports[`text functions > 'RegExpReplace' with 'link' 1`] = `
     },
   },
   "result": "x0",
-  "sql": "REGEXP_REPLACE(COALESCE(("t"."LinkType")::jsonb->>'title', ("t"."LinkType")::jsonb->>'name', ("t"."LinkType")::jsonb #>> '{}'), '1', 'x', 'g')",
+  "sql": "REGEXP_REPLACE(COALESCE(("t"."LinkType")::jsonb->>'title', ("t"."LinkType")::jsonb->>'name', ("t"."LinkType")::jsonb #>> '{}'), public.teable_valid_regex('1'), 'x', 'g')",
 }
 `;
 
@@ -3807,7 +3807,7 @@ exports[`text functions > 'RegExpReplace' with 'longText' 1`] = `
     },
   },
   "result": "x0",
-  "sql": "REGEXP_REPLACE("t"."LongText", '1', 'x', 'g')",
+  "sql": "REGEXP_REPLACE("t"."LongText", public.teable_valid_regex('1'), 'x', 'g')",
 }
 `;
 
@@ -3852,7 +3852,7 @@ exports[`text functions > 'RegExpReplace' with 'lookup' 1`] = `
       END
     ELSE to_jsonb((("t"."LookupType")))
   END) AS v) AS _lkp)) WITH ORDINALITY AS _jae(elem, ord)
-    ), '1', 'x', 'g') AS value) SELECT (SELECT value FROM "__formula_0"))",
+    ), public.teable_valid_regex('1'), 'x', 'g') AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
 `;
 
@@ -3871,10 +3871,10 @@ exports[`text functions > 'RegExpReplace' with 'multipleSelect' 1`] = `
     },
   },
   "result": "x0, 20",
-  "sql": "REGEXP_REPLACE((
+  "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT REGEXP_REPLACE((
       SELECT string_agg(elem #>> '{}', ', ' ORDER BY ord)
       FROM jsonb_array_elements(COALESCE(NULLIF(("t"."MultipleSelect")::jsonb, 'null'::jsonb), '[]'::jsonb)) WITH ORDINALITY AS _jae(elem, ord)
-    ), '1', 'x', 'g')",
+    ), public.teable_valid_regex('1'), 'x', 'g') AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
 `;
 
@@ -3896,7 +3896,7 @@ exports[`text functions > 'RegExpReplace' with 'number' 1`] = `
     },
   },
   "result": "x0.00",
-  "sql": "REGEXP_REPLACE(trim(to_char(("t"."Number")::numeric, '999999990D00')), '1', 'x', 'g')",
+  "sql": "REGEXP_REPLACE(trim(to_char(("t"."Number")::numeric, '999999990D00')), public.teable_valid_regex('1'), 'x', 'g')",
 }
 `;
 
@@ -3915,7 +3915,7 @@ exports[`text functions > 'RegExpReplace' with 'rating' 1`] = `
     },
   },
   "result": "4",
-  "sql": "REGEXP_REPLACE(("t"."Rating")::text, '1', 'x', 'g')",
+  "sql": "REGEXP_REPLACE(("t"."Rating")::text, public.teable_valid_regex('1'), 'x', 'g')",
 }
 `;
 
@@ -3937,7 +3937,7 @@ exports[`text functions > 'RegExpReplace' with 'rollup' 1`] = `
     },
   },
   "result": null,
-  "sql": "REGEXP_REPLACE(trim(to_char(("t"."RollupType")::numeric, '999999990D00')), '1', 'x', 'g')",
+  "sql": "REGEXP_REPLACE(trim(to_char(("t"."RollupType")::numeric, '999999990D00')), public.teable_valid_regex('1'), 'x', 'g')",
 }
 `;
 
@@ -3956,7 +3956,7 @@ exports[`text functions > 'RegExpReplace' with 'singleLineText' 1`] = `
     },
   },
   "result": "x0",
-  "sql": "REGEXP_REPLACE("t"."SingleLineText", '1', 'x', 'g')",
+  "sql": "REGEXP_REPLACE("t"."SingleLineText", public.teable_valid_regex('1'), 'x', 'g')",
 }
 `;
 
@@ -3975,7 +3975,7 @@ exports[`text functions > 'RegExpReplace' with 'singleSelect' 1`] = `
     },
   },
   "result": "x0",
-  "sql": "REGEXP_REPLACE("t"."SingleSelect", '1', 'x', 'g')",
+  "sql": "REGEXP_REPLACE("t"."SingleSelect", public.teable_valid_regex('1'), 'x', 'g')",
 }
 `;
 
@@ -3997,7 +3997,7 @@ exports[`text functions > 'RegExpReplace' with 'user' 1`] = `
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT REGEXP_REPLACE((
       SELECT string_agg(COALESCE(elem->>'title', elem->>'name', elem #>> '{}'), ', ' ORDER BY ord)
       FROM jsonb_array_elements(COALESCE(NULLIF(("t"."User")::jsonb, 'null'::jsonb), '[]'::jsonb)) WITH ORDINALITY AS _jae(elem, ord)
-    ), '1', 'x', 'g') AS value) SELECT (SELECT value FROM "__formula_0"))",
+    ), public.teable_valid_regex('1'), 'x', 'g') AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
 `;
 

@@ -74,11 +74,13 @@ export class EventBusDomainWriteTransaction implements IDomainWriteTransaction {
     ) => Promise<Result<T, DomainError>>,
     options?: DomainWriteStreamOptions
   ): Promise<Result<DomainWriteStreamCommit<T>, DomainError>> {
-    const events: IDomainEvent[] = [];
-    const recordTotals = new ImportRecordBatchTotals();
+    let events: IDomainEvent[] = [];
+    let recordTotals = new ImportRecordBatchTotals();
     const result = await this.execute(
       context,
       async (transactionContext) => {
+        events = [];
+        recordTotals = new ImportRecordBatchTotals();
         const value = await work(transactionContext, {
           append: async (batch) => {
             events.push(...batch);
@@ -88,7 +90,7 @@ export class EventBusDomainWriteTransaction implements IDomainWriteTransaction {
         });
         return value.map((value) => domainWrite.unchanged(value));
       },
-      { scope: options?.scope, retry: false }
+      { scope: options?.scope, retry: options?.retry ?? false }
     );
     if (result.isErr()) return err(result.error);
     if (result.value.status !== 'committed') {

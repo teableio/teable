@@ -34,6 +34,7 @@
     "affectedFields": "Affected fields:",
     "affectedViews": "Affected views:",
     "affectedCells": "Affected cells:",
+    "clearedCells": "الخلايا التي سيتم مسحها:",
     "affectedLinkChanges": "Related link changes:",
     "labels": {
       "tables": "Tables",
@@ -841,6 +842,7 @@
       "bannedEmailDomains": "نطاقات البريد المحظورة",
       "bannedEmailDomainsDescription": "لا يمكن لعناوين البريد من هذه النطاقات التسجيل، ولن تُرسَل أي رسائل دعوة تخصّها. اكتب نطاقًا واضغط Enter لإضافته.",
       "bannedEmailDomainsInvalid": "أدخل نطاقًا صالحًا، مثل example.com",
+      "bannedEmailDomainsDuplicate": "موجود بالفعل في القائمة",
       "allowSpaceInvitation": "السماح بإرسال دعوات المساحات",
       "allowSpaceInvitationDescription": "تعطيل هذا الخيار يمنع غير المسؤولين من دعوة آخرين للانضمام إلى المساحات. وعند تفعيله، يمكن للمستخدمين الجدد المدعوين عبر البريد إتمام التسجيل بالنقر على رابط الدعوة في الرسالة، لكن روابط الدعوة المشتركة لن تعمل.",
       "allowSpaceCreation": "السماح للجميع بإنشاء مساحات جديدة",

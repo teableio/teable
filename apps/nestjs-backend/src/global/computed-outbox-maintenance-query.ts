@@ -124,10 +124,30 @@ export const buildComputedOutboxTaskStatesQuery = (
   };
 };
 
+// Match validatePlannedRerunInputs without returning seeds or archived plans to the admin API.
+// The transactional restore still validates the full payload and archived seed membership.
+const missingPlannedRerunInputsSql = (seedTable: string) => `case
+  when change_type not in ('insert', 'update', 'delete') then false
+  when dirty_stats -> 'rerunInputs' is not null then
+    not (dirty_stats -> 'rerunInputs' @> '{"version":1,"complete":true}'::jsonb)
+    or jsonb_typeof(dirty_stats #> '{rerunInputs,seedCount}') is distinct from 'string'
+    or (dirty_stats #>> '{rerunInputs,seedCount}') is distinct from
+      (select count(*)::text from ${seedTable} s where s.task_id = d.id)
+  when stage_depth > 0 or nullif(predecessor_task_id, '') is not null then true
+  when exists (
+    select 1 from (values (dirty_stats -> 'ledgerScopeId'), (dirty_stats -> 'partialStageBudget'),
+      (dirty_stats -> 'seedAllCursors')) as progress(value)
+    where value not in ('null'::jsonb, 'false'::jsonb, '0'::jsonb, '""'::jsonb)
+  ) then true
+  else not coalesce(jsonb_typeof(seed_record_ids -> 0) = 'string'
+    or jsonb_path_exists(seed_record_ids, '$[*].recordIds[0]'), false)
+end`;
+
 export const buildComputedOutboxAnomalyListQuery = (
   target: ComputedOutboxWakeupCandidateQueryTarget,
   processingLeaseMs: number,
-  limit: number
+  limit: number,
+  hasRerunStorage = true
 ): { sql: string; bindings: unknown[] } => {
   const routedFilter = buildComputedOutboxRoutedFilter(target);
   const pauseJoin = buildComputedOutboxPauseSpaceJoin(target);
@@ -135,6 +155,20 @@ export const buildComputedOutboxAnomalyListQuery = (
   const outboxTable = qualifyComputedOutboxTable(target, 'computed_update_outbox');
   const pauseScopeTable = qualifyComputedOutboxTable(target, 'computed_update_pause_scope');
   const normalizedLimit = Math.max(1, Math.min(2000, Math.trunc(limit)));
+  const lane = buildComputedOutboxLaneFilter(target, 'd');
+  const seedTable = qualifyComputedOutboxTable(target, 'computed_update_dead_letter_seed');
+  // A BYODB target can be readable while its archive migrations are still running.
+  // In that case all listed dead groups lack verifiable inputs. Keep stale leases visible.
+  const blockedFilter = hasRerunStorage
+    ? `where exists (
+        select 1 from ${deadLetterTable} d
+        where d.base_id = g."baseId" and d.seed_table_id = g."seedTableId"
+          and ${COMPUTED_OUTBOX_ERROR_SIGNATURE_SQL} = g.signature
+          ${lane.sql}
+          and not exists (select 1 from ${outboxTable} pending where pending.id = d.id)
+          and ${missingPlannedRerunInputsSql(seedTable)}
+      )`
+    : '';
   return {
     sql: `with ${routedFilter.cte},
           anomalies as (
@@ -177,12 +211,30 @@ export const buildComputedOutboxAnomalyListQuery = (
                 from ${pauseScopeTable} as cps
                 where ${activePauseMatch(pauseScopeTable)}
               )
+          ), page as (
+            select *, count(*) over () as total,
+              ${errorSignatureSql('"lastError"')} as signature
+            from anomalies
+            order by "occurredAt" desc, "taskId" asc
+            limit ?
+          ), visible_groups as (
+            select distinct "baseId", "seedTableId", signature from page where kind = 'dead'
+          ), blocked as materialized (
+            -- Recovery selects the whole group, including rows older than the fetch cap.
+            select g.* from visible_groups g ${blockedFilter}
           )
-          select *, count(*) over () as total
-          from anomalies
-          order by "occurredAt" desc, "taskId" asc
-          limit ?`,
-    bindings: [...routedFilter.bindings, ...pauseJoin.bindings, processingLeaseMs, normalizedLimit],
+          select p.*, b.signature is not null as "groupMissingRerunInputs"
+          from page p left join blocked b on p.kind = 'dead'
+            and p."baseId" = b."baseId" and p."seedTableId" = b."seedTableId"
+            and p.signature = b.signature
+          order by p."occurredAt" desc, p."taskId" asc`,
+    bindings: [
+      ...routedFilter.bindings,
+      ...pauseJoin.bindings,
+      processingLeaseMs,
+      normalizedLimit,
+      ...(hasRerunStorage ? lane.bindings : []),
+    ],
   };
 };
 
@@ -570,8 +622,9 @@ export const buildComputedOutboxActivePauseExclusion = (
  * Digit runs are collapsed so volatile numeric identifiers do not split one
  * root cause into hundreds of single-task groups.
  */
-export const COMPUTED_OUTBOX_ERROR_SIGNATURE_SQL =
-  "regexp_replace(left(coalesce(last_error, ''), 500), '[0-9]+', '#', 'g')";
+const errorSignatureSql = (column: string) =>
+  `regexp_replace(left(coalesce(${column}, ''), 500), '[0-9]+', '#', 'g')`;
+export const COMPUTED_OUTBOX_ERROR_SIGNATURE_SQL = errorSignatureSql('last_error');
 
 /**
  * Ledger entries whose base no longer routes to this storage target are

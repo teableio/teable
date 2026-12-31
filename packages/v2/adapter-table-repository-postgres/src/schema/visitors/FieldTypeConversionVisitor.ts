@@ -129,6 +129,48 @@ const skipWhenPhysicalColumnMissingSql = (
 const ISO_DATE_OR_DATETIME_SQL_REGEX =
   '^[0-9]{4}-[0-9]{2}-[0-9]{2}([T ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]+)?)?([Zz]|[+-][0-9]{2}(:?[0-9]{2})?)?)?$';
 
+export const textToNumberSql = (
+  valueSql: string,
+  formatting: NumberFormatting,
+  strategy: IPgTypeValidationStrategy = DEFAULT_TYPE_VALIDATION_STRATEGY
+): string => {
+  const text = String.raw`btrim(${asTextSql(valueSql)}, E' \t\r\n')`;
+  // Validate the whole amount before removing grouping and currency decorations.
+  // Keep the legacy letter prefix (abc12) but never strip an exponent or accept 12abc.
+  const symbols = '$¥￥€£₹₩₽¢₫₺₪₱฿';
+  const currency = `[${symbols}]`;
+  const amount = String.raw`(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]*)?|\.[0-9]+`;
+  const prefix = `[+-]?(?:(?:${currency}|[A-Za-z]+)[[:blank:]]*[+-]?)?`;
+  const suffix = `(?:[[:blank:]]*(?:%|${currency})|[[:blank:]]+[A-Z]{3})?`;
+  const number = `(?:${amount})(?:[Ee][+-]?[0-9]+)?`;
+  const plain = quoteLiteral(`^[+-]?${number}$`);
+  // For a leading symbol and a trailing percent or ISO currency code, the only
+  // possible space separates the code. No second regex is needed to find the amount.
+  const simple = quoteLiteral(`^[+-]?${currency}?${number}(?:%| [A-Z]{3})?$`);
+  const simpleAmount = `translate(split_part(${text}, ' ', 1), ',%${symbols}', '')`;
+  const decorated = quoteLiteral(`^${prefix}${number}${suffix}$`);
+  const cast = (literal: string): string => {
+    const valid = strategy.isValidForType(literal, 'double precision');
+    const percent = formatting.type() === 'percent' ? 'TRUE' : `right(${text}, 1) = '%'`;
+    // Scaling a valid subnormal float can itself underflow. Check before casting.
+    const scaled = `(${literal}::numeric / 100)::text`;
+    return `CASE WHEN ${valid} THEN
+      CASE WHEN ${percent} THEN
+        CASE WHEN ${strategy.isValidForType(scaled, 'double precision')} THEN (${scaled})::double precision ELSE NULL END
+      ELSE ${literal}::double precision END
+      ELSE NULL END`;
+  };
+  // The full match already checked grouping and exponent syntax. Extract the numeric run
+  // without repeating that match. Keep both signs in +$-42 so the cast guard rejects it.
+  const sign = `CASE WHEN left(${text}, 1) IN ('+', '-') THEN left(${text}, 1) ELSE '' END`;
+  const digits = `substring(ltrim(${text}, '+-') from '[+-]?[0-9.][0-9.,eE+-]*')`;
+  const stripped = `(${sign} || ${digits})`;
+  return `CASE WHEN ${text} ~ ${plain} THEN ${cast(`replace(${text}, ',', '')`)}
+    WHEN ${text} ~ ${simple} THEN ${cast(simpleAmount)}
+    WHEN ${text} ~ ${decorated} THEN ${cast(`replace(${stripped}, ',', '')`)}
+    ELSE NULL END`;
+};
+
 const buildRatingConversionExpression = (valueExpression: string, max: number): string =>
   `CASE WHEN (${valueExpression}) IS NULL OR ROUND((${valueExpression})::double precision) < 1 THEN NULL ELSE LEAST(ROUND((${valueExpression})::double precision), ${max}) END`;
 
@@ -2432,22 +2474,12 @@ class TextFieldConversionVisitor extends BaseFieldConversionVisitor {
   }
 
   visitNumberField(
-    _field: NumberField
+    field: NumberField
   ): Result<ReadonlyArray<TableSchemaStatementBuilder>, DomainError> {
-    // Text → Number: strict numeric strings, plus currency ($1,234),
-    // letters-then-digits (abc12), and a percent suffix (50% → 0.5).
-    // Other non-numeric shapes stay NULL.
-    const { dbFieldName } = this.params;
-    const col = `"${dbFieldName}"`;
-    const text = asTextSql(col);
-    const strict = String.raw`${text} ~ '^-?[0-9]+(\.[0-9]+)?$'`;
-    const currency = String.raw`${text} ~ '^\$[0-9]{1,3}(,[0-9]{3})+(\.[0-9]+)?$'`;
-    const mixed = String.raw`${text} ~ '^[A-Za-z]+[0-9]+(\.[0-9]+)?$'`;
-    const percent = String.raw`${text} ~ '^[0-9]+(\.[0-9]+)?%$'`;
     return ok([
       this.alterColumnTypeUsing(
         'double precision',
-        String.raw`CASE WHEN ${strict} THEN ${col}::double precision WHEN ${currency} THEN replace(replace(${text}, '$', ''), ',', '')::double precision WHEN ${mixed} THEN regexp_replace(${text}, '^[A-Za-z]+', '')::double precision WHEN ${percent} THEN regexp_replace(${text}, '%$', '')::double precision / 100 ELSE NULL END`
+        textToNumberSql(this.columnRef, field.formatting(), this.params.typeValidationStrategy)
       ),
     ]);
   }

@@ -1179,6 +1179,7 @@
       "deleted": "Space wurde gelöscht",
       "cannotOperate": "Kann nicht auf einem Space operieren, bitte überprüfen Sie, dass es Organisationsmitglieder im Space gibt und sie Eigentümer sind",
       "notBelongToOrg": "Dieser Space gehört nicht zur Organisation",
+      "belongsToOtherOrg": "Dieser Space gehört zu einer anderen Organisation, die ihn zuerst entfernen muss",
       "invalidSpaceIds": "Space-IDs sind ungültig: {{spaceIds}}",
       "freeOwnedSpaceLimitExceeded": "Sie haben die maximale Anzahl kostenloser Spaces erreicht, die Sie besitzen können ({{max}}). Upgraden Sie einen bestehenden Space oder löschen Sie einen, um einen neuen kostenlosen Space zu erstellen.",
       "freeOwnedSpaceLimitExceededOther": "{{name}} hat die maximale Anzahl kostenloser Spaces erreicht, die besessen werden können ({{max}}).",
@@ -1524,6 +1525,7 @@
       "modelNotSet": "KI-Modell ist nicht festgelegt",
       "unsupportedFileType": "Nicht unterstützter Dateityp {{mimetype}}",
       "attachmentDownloadFailed": "Anhang konnte nicht heruntergeladen werden: {{reason}}",
+      "wordDocumentTooLarge": "Das Word-Dokument ist entpackt zu groß zum Lesen. Teilen Sie es in kleinere Dateien auf oder speichern Sie es als PDF.",
       "unsupportedModelType": "Nicht unterstützter Modelltyp",
       "embeddingModelNotSet": "Einbettungsmodell ist nicht festgelegt",
       "validateActionFailed": "Validierung der Feld-AI-Aktion fehlgeschlagen",
@@ -1853,7 +1855,8 @@
     "undoRedo": {
       "inProgress": "Ein Rückgängigmachen oder Wiederholen läuft noch. Bitte warten Sie einen Moment und versuchen Sie es erneut.",
       "busy": "Rückgängig und Wiederholen sind gerade ausgelastet. Bitte versuchen Sie es erneut.",
-      "unsupportedCommandVersion": "Dieser Vorgang wurde von einer älteren Version aufgezeichnet und kann nicht mehr rückgängig gemacht oder wiederholt werden."
+      "unsupportedCommandVersion": "Dieser Vorgang wurde von einer älteren Version aufgezeichnet und kann nicht mehr rückgängig gemacht oder wiederholt werden.",
+      "fieldTrashValuesMissing": "Die Werte dieses gelöschten Feldes sind nicht mehr im Papierkorb, daher kann das Löschen nicht rückgängig gemacht werden."
     },
     "tableQueryOps": {
       "tableTaskConflict": "Für diese Tabelle läuft bereits eine Indexierungsaufgabe ({{taskId}}). Bitte warten Sie, bis sie abgeschlossen ist, und versuchen Sie es erneut."

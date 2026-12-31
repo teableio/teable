@@ -34,6 +34,7 @@
     "affectedFields": "Affected fields:",
     "affectedViews": "Affected views:",
     "affectedCells": "Affected cells:",
+    "clearedCells": "クリアされるセル数：",
     "affectedLinkChanges": "Related link changes:",
     "labels": {
       "tables": "Tables",
@@ -826,6 +827,7 @@
       "bannedEmailDomains": "登録禁止のメールドメイン",
       "bannedEmailDomainsDescription": "これらのドメインのメールアドレスは登録できず、関連する招待メールも送信されません。ドメインを入力して Enter キーで追加します。",
       "bannedEmailDomainsInvalid": "有効なドメインを入力してください（例: example.com）",
+      "bannedEmailDomainsDuplicate": "すでにリストにあります",
       "allowSpaceInvitation": "スペースへの招待の送信を許可する",
       "allowSpaceInvitationDescription": "このオプションを無効にすると、管理者以外のユーザーは他のユーザーをスペースに招待できなくなります。有効にすると、メールで招待された新規ユーザーはメール内の招待リンクをクリックして登録を完了できますが、共有された招待リンクは機能しません。",
       "allowSpaceCreation": "誰でも新しいスペースを作成できるようにする",

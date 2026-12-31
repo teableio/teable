@@ -540,6 +540,70 @@ describe('CreateFieldsHandler', () => {
     ).toBeDefined();
   });
 
+  it('creates a rollup with the field of its own table it sums, in either order', async () => {
+    const baseId = `bse${'a'.repeat(16)}`;
+    const tableId = `tbl${'b'.repeat(16)}`;
+    const primaryFieldId = `fld${'c'.repeat(16)}`;
+    const linkFieldId = `fld${'d'.repeat(16)}`;
+    const tableRepository = new InMemoryTableRepository();
+    const tableUpdateFlow = new TableUpdateFlow(
+      tableRepository,
+      new FakeTableSchemaRepository(),
+      new FakeEventBus(),
+      new FakeUnitOfWork()
+    );
+    const handler = new CreateFieldsHandler(
+      tableUpdateFlow,
+      new FieldCreationSideEffectService(tableUpdateFlow),
+      new ForeignTableLoaderService(tableRepository),
+      { appendEntry: async () => ok(undefined) } as unknown as UndoRedoStackService,
+      createSnapshotService(),
+      createFieldOperationPluginRunner()
+    );
+    tableRepository.tables.push(
+      buildTable({ baseId, tableId, tableName: 'Tasks', primaryFieldId })
+    );
+    const create = async (fields: ReadonlyArray<unknown>) =>
+      (
+        await handler.handle(
+          createContext(),
+          CreateFieldsCommand.create({ baseId, tableId, fields })._unsafeUnwrap()
+        )
+      )
+        ._unsafeUnwrap()
+        .fields.map((field) => field.id().toString());
+
+    await create([
+      {
+        id: linkFieldId,
+        type: 'link',
+        name: 'Subtasks',
+        options: {
+          relationship: 'manyMany',
+          foreignTableId: tableId,
+          lookupFieldId: primaryFieldId,
+          isOneWay: true,
+        },
+      },
+    ]);
+    for (const [index, reverse] of [false, true].entries()) {
+      const amountId = `fld${'e'.repeat(15)}${index}`;
+      const totalId = `fld${'f'.repeat(15)}${index}`;
+      const fields = [
+        { id: amountId, type: 'number', name: `Amount ${index}` },
+        {
+          id: totalId,
+          type: 'rollup',
+          name: `Total ${index}`,
+          options: { expression: 'sum({values})' },
+          config: { linkFieldId, foreignTableId: tableId, lookupFieldId: amountId },
+        },
+      ];
+      if (reverse) fields.reverse();
+      expect(await create(fields)).toEqual(fields.map((field) => field.id));
+    }
+  });
+
   it('records one batch undo/redo entry and resolves same-batch dependencies before creation', async () => {
     const baseId = `bse${'h'.repeat(16)}`;
     const tableId = `tbl${'i'.repeat(16)}`;
@@ -683,6 +747,45 @@ describe('CreateFieldsHandler', () => {
         }),
       ]);
     }
+  });
+
+  it('returns what undoes it without recording that, for a command that wants it so', async () => {
+    const [baseId, tableId] = [`bse${'h'.repeat(16)}`, `tbl${'i'.repeat(16)}`];
+    const fieldId = `fld${'k'.repeat(16)}`;
+    const tableRepository = new InMemoryTableRepository();
+    const tableUpdateFlow = new TableUpdateFlow(
+      tableRepository,
+      new FakeTableSchemaRepository(),
+      new FakeEventBus(),
+      new FakeUnitOfWork()
+    );
+    const undoRedoService = new TrackingUndoRedoService();
+    const handler = new CreateFieldsHandler(
+      tableUpdateFlow,
+      new FieldCreationSideEffectService(tableUpdateFlow),
+      new ForeignTableLoaderService(tableRepository),
+      undoRedoService as unknown as UndoRedoStackService,
+      createSnapshotService(),
+      createFieldOperationPluginRunner()
+    );
+    tableRepository.tables.push(
+      buildTable({ baseId, tableId, tableName: 'Host', primaryFieldId: `fld${'j'.repeat(16)}` })
+    );
+    const command = CreateFieldsCommand.create(
+      { baseId, tableId, fields: [{ id: fieldId, type: 'number', name: 'Amount' }] },
+      { undoEntry: 'returned' }
+    )._unsafeUnwrap();
+
+    const created = await handler.handle(createContext('win-create-fields'), command);
+
+    expect(undoRedoService.recordEntryCalls).toBe(0);
+    const { undoCommand, redoCommand } = created._unsafeUnwrap().undoEntry!;
+    expect(flattenUndoRedoCommands(undoCommand)).toMatchObject([
+      { type: 'DeleteField', payload: { fieldId } },
+    ]);
+    expect(flattenUndoRedoCommands(redoCommand)).toMatchObject([
+      { type: 'ApplyFieldSnapshot', payload: { snapshot: { field: { id: fieldId } } } },
+    ]);
   });
 
   it('restores full view column metadata while ignoring deleted views and keeping defaults for new views', async () => {

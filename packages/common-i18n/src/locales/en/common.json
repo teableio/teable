@@ -34,6 +34,7 @@
     "affectedFields": "Affected fields:",
     "affectedViews": "Affected views:",
     "affectedCells": "Affected cells:",
+    "clearedCells": "Cells that will be cleared:",
     "affectedLinkChanges": "Related link changes:",
     "labels": {
       "tables": "Tables",
@@ -829,6 +830,7 @@
       "bannedEmailDomains": "Banned email domains",
       "bannedEmailDomainsDescription": "Email addresses from these domains cannot sign up, and no invitation emails involving them will be sent. Type a domain and press Enter to add it.",
       "bannedEmailDomainsInvalid": "Enter a valid domain, e.g. example.com",
+      "bannedEmailDomainsDuplicate": "Already in the list",
       "allowSpaceInvitation": "Allow sending space invitations",
       "allowSpaceInvitationDescription": "When turned off, only system admins can invite others to join spaces. When turned on, new users invited via email can sign up by clicking the invitation link in the email, but shared invitation links will not work.",
       "allowSpaceCreation": "Allow everyone to create new spaces",

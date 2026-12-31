@@ -10,6 +10,7 @@ import {
 import { ConsoleLogger } from '@teable/v2-adapter-logger-console';
 import { registerV2PostgresStateAdapter } from '@teable/v2-adapter-repository-postgres';
 import {
+  installRegexpValidation,
   installUndoCaptureGlobals,
   registerV2TableRepositoryPostgresAdapter,
 } from '@teable/v2-adapter-table-repository-postgres';
@@ -185,8 +186,11 @@ export const DatabasePgliteLive = Layer.effect(
       // Same local bootstrap as the headless runtime: record mutations need the
       // undo-capture globals and resolve actors through `public.users`.
       yield* Effect.tryPromise({
-        try: () => installUndoCaptureGlobals(metaDb as unknown as Kysely<unknown>),
-        catch: (error) => new Error(`Failed to install pglite undo capture globals: ${error}`),
+        try: async () => {
+          await installRegexpValidation(metaDb);
+          await installUndoCaptureGlobals(metaDb as unknown as Kysely<unknown>);
+        },
+        catch: (error) => new Error(`Failed to install pglite database globals: ${error}`),
       });
 
       yield* Effect.tryPromise({

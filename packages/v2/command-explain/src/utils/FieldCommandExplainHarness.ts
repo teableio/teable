@@ -21,6 +21,7 @@ import {
   type UnitOfWorkOperation,
   DbFieldName,
 } from '@teable/v2-core';
+import { prepareFieldColumnNames } from '@teable/v2-adapter-repository-postgres';
 import {
   ComputedTableRecordQueryBuilder,
   ComputedUpdatePlanner,
@@ -233,6 +234,7 @@ export class CaptureTableSchemaRepository implements ITableSchemaRepository {
     const db = this.options.db;
     const typeValidationStrategy = this.options.typeValidationStrategy;
     return safeTry<Table, DomainError>(async function* () {
+      yield* await prepareFieldColumnNames(db, context, table, mutateSpec);
       yield* ensureDbFieldNames(table.getFields());
 
       const dbTableNameResult = table

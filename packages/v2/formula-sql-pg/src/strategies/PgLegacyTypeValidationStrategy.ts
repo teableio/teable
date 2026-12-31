@@ -1,5 +1,9 @@
 import { sqlText, type FormulaCompileBudget } from '../FormulaCompileBudget';
-import type { IPgTypeValidationStrategy, PgValidationType } from '../PgTypeValidationStrategy';
+import {
+  validationSchemaSql,
+  type IPgTypeValidationStrategy,
+  type PgValidationType,
+} from '../PgTypeValidationStrategy';
 
 /**
  * PostgreSQL < 16 type validation strategy (legacy).
@@ -15,10 +19,10 @@ import type { IPgTypeValidationStrategy, PgValidationType } from '../PgTypeValid
  * All types use the polyfill to ensure semantic equivalence with `pg_input_is_valid`.
  */
 export class PgLegacyTypeValidationStrategy implements IPgTypeValidationStrategy {
-  private readonly schemaSql: string;
+  readonly schemaSql: string;
 
-  constructor(dataSchema = 'public') {
-    this.schemaSql = dataSchema === 'public' ? 'public' : `"${dataSchema.replaceAll('"', '""')}"`;
+  constructor(dataSchema?: string) {
+    this.schemaSql = validationSchemaSql(dataSchema);
   }
 
   isValidForType(
@@ -26,6 +30,7 @@ export class PgLegacyTypeValidationStrategy implements IPgTypeValidationStrategy
     typeName: PgValidationType,
     budget?: FormulaCompileBudget
   ): string {
-    return (budget?.sql ?? sqlText)`${this.schemaSql}.teable_try_cast_valid(${valueSql}, '${typeName}')`;
+    return (budget?.sql ??
+      sqlText)`${this.schemaSql}.teable_try_cast_valid(${valueSql}, '${typeName}')`;
   }
 }

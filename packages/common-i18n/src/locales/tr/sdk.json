@@ -1179,6 +1179,7 @@
       "deleted": "Alan silindi",
       "cannotOperate": "Bir alan üzerinde işlem yapılamıyor, alanda organizasyon üyelerinin bulunduğunu ve sahip olduklarını doğrulayın",
       "notBelongToOrg": "Bu alan organizasyona ait değil",
+      "belongsToOtherOrg": "Bu alan başka bir organizasyona ait, önce o organizasyonun alanı kaldırması gerekiyor",
       "invalidSpaceIds": "Alan kimlikleri geçersiz: {{spaceIds}}",
       "freeOwnedSpaceLimitExceeded": "Sahip olabileceğiniz ücretsiz alan sayısı sınırına ulaştınız ({{max}}). Yeni bir ücretsiz alan oluşturmak için mevcut bir alanı yükseltin veya birini silin.",
       "freeOwnedSpaceLimitExceededOther": "{{name}}, sahip olabileceği ücretsiz alan sayısı sınırına ulaştı ({{max}}).",
@@ -1524,6 +1525,7 @@
       "modelNotSet": "AI modeli ayarlanmamış",
       "unsupportedFileType": "Desteklenmeyen dosya türü {{mimetype}}",
       "attachmentDownloadFailed": "Ek indirilemedi: {{reason}}",
+      "wordDocumentTooLarge": "Word belgesi açıldığında okunamayacak kadar büyük. Daha küçük dosyalara bölün veya PDF olarak kaydedin.",
       "unsupportedModelType": "Desteklenmeyen model türü",
       "embeddingModelNotSet": "Gömme modeli ayarlanmamış",
       "validateActionFailed": "Alan AI eyleminin doğrulanması başarısız oldu",
@@ -1853,7 +1855,8 @@
     "undoRedo": {
       "inProgress": "Bir geri alma veya yineleme işlemi hâlâ sürüyor. Lütfen biraz bekleyip tekrar deneyin.",
       "busy": "Geri alma ve yineleme şu anda meşgul. Lütfen tekrar deneyin.",
-      "unsupportedCommandVersion": "Bu işlem eski bir sürüm tarafından kaydedildiği için artık geri alınamaz veya yinelenemez."
+      "unsupportedCommandVersion": "Bu işlem eski bir sürüm tarafından kaydedildiği için artık geri alınamaz veya yinelenemez.",
+      "fieldTrashValuesMissing": "Silinen bu alanın değerleri artık çöp kutusunda olmadığı için silme işlemi geri alınamaz."
     },
     "tableQueryOps": {
       "tableTaskConflict": "Bu tabloda devam eden bir dizin görevi zaten var ({{taskId}}). Lütfen tamamlanmasını bekleyip tekrar deneyin."

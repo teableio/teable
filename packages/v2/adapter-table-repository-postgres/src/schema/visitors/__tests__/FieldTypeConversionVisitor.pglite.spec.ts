@@ -300,10 +300,10 @@ describe('FieldTypeConversionVisitor (PGlite)', () => {
           { __id: 'rec_mixed', user_text: 12 },
           { __id: 'rec_negative', user_text: -89 },
           { __id: 'rec_null', user_text: null },
-          { __id: 'rec_padded', user_text: null },
+          { __id: 'rec_padded', user_text: 12 },
           { __id: 'rec_percent', user_text: 0.5 },
           { __id: 'rec_plain', user_text: 45.67 },
-          { __id: 'rec_scientific', user_text: null },
+          { __id: 'rec_scientific', user_text: 1000 },
           { __id: 'rec_suffix', user_text: null },
         ]);
       } finally {
@@ -311,33 +311,68 @@ describe('FieldTypeConversionVisitor (PGlite)', () => {
         await metaDb.destroy();
       }
     });
-    it.todo(
-      'should convert valid numeric strings to numbers'
-      // Setup: Create table with text column, insert '42', '3.14', '-10'
-      // Execute: Run conversion SQL
-      // Verify: Column is double precision, values are 42, 3.14, -10
-    );
-
-    it.todo(
-      'should set invalid numeric strings to NULL'
-      // Setup: Create table with text column, insert 'abc', 'not a number', '12.34.56'
-      // Execute: Run conversion SQL
-      // Verify: Column is double precision, values are NULL
-    );
-
-    it.todo(
-      'should preserve NULL values'
-      // Setup: Create table with text column, insert NULL
-      // Execute: Run conversion SQL
-      // Verify: Value remains NULL
-    );
-
-    it.todo(
-      'should handle empty strings as NULL'
-      // Setup: Create table with text column, insert ''
-      // Execute: Run conversion SQL
-      // Verify: Value becomes NULL (or stays based on implementation)
-    );
+    it('converts grouped, signed and scientific values without casting malformed numbers', async () => {
+      const values = [
+        ['1,250.00', 1250],
+        ['$45', 45],
+        ['-$20', -20],
+        ['$1,100', 1100],
+        ['3.50', 3.5],
+        ['¥45', 45],
+        ['-5%', -0.05],
+        [' 45 ', 45],
+        ['1.5E+06', 1500000],
+        ['2.5E-03', 0.0025],
+        ['  -.5e+2  ', -50],
+        ['-$1.5E+06', -1500000],
+        ['EUR 1,234.50', 1234.5],
+        ['1,234.50 EUR', 1234.5],
+        ['$-1,001.00', -1001],
+        ['-USD 1,001.00', -1001],
+        ['USD +.5e-2', 0.005],
+        ['-1,001.00 USD', -1001],
+        ['-$1,001.00%', -10.01],
+        ['+€1,001.00 EUR', 1001],
+        ['-¥1.25e-3 USD', -0.00125],
+        ['£.5%', 0.005],
+        ['$1,00.00 USD', null],
+        ['1.25 extra USD', null],
+        ['+$-42', null],
+        ['1,001.00abc', null],
+        ['1e999', null],
+        ['1e-323%', null],
+        ['1e+', null],
+        ['1e++2', null],
+        ['12,34', null],
+        ['12.34.56', null],
+        ['The number is 42', null],
+        ['50%', 0.5],
+        ['0', 0],
+      ] as const;
+      const { db } = await createPGliteDb();
+      try {
+        await sql`CREATE TABLE records (__id serial PRIMARY KEY, user_text text)`.execute(db);
+        await sql`INSERT INTO records (user_text) VALUES ${sql.join(
+          values.map(([text]) => sql`(${text})`)
+        )}`.execute(db);
+        await db
+          .transaction()
+          .execute((tx) =>
+            executeConversion(
+              tx,
+              tx,
+              createTextField('srcText', 'Source', DB_FIELD_NAME)._unsafeUnwrap(),
+              createNumField('tgtNum', 'Price', DB_FIELD_NAME)._unsafeUnwrap()
+            )
+          );
+        const { rows } = await sql<{ user_text: number | null }>`
+          SELECT user_text FROM records ORDER BY __id
+        `.execute(db);
+        expect(rows.map((row) => row.user_text)).toEqual(values.map(([, expected]) => expected));
+      } finally {
+        await db.destroy();
+      }
+    });
   });
 
   describe('Text to Checkbox', () => {

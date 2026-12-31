@@ -6,7 +6,7 @@ exports[`DATETIME_FORMAT specifiers > formats token 'A' 1`] = `
   "result": "PM",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
@@ -21,7 +21,7 @@ exports[`DATETIME_FORMAT specifiers > formats token 'D' 1`] = `
   "result": "12",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
@@ -36,7 +36,7 @@ exports[`DATETIME_FORMAT specifiers > formats token 'DD' 1`] = `
   "result": "12",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
@@ -51,7 +51,7 @@ exports[`DATETIME_FORMAT specifiers > formats token 'H' 1`] = `
   "result": "15",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
@@ -66,7 +66,7 @@ exports[`DATETIME_FORMAT specifiers > formats token 'HH' 1`] = `
   "result": "15",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
@@ -81,19 +81,19 @@ exports[`DATETIME_FORMAT specifiers > formats token 'L' 1`] = `
   "result": "02/12/2026",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC', 'MM') || '/' || TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC', 'DD') || '/' || TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
@@ -108,19 +108,19 @@ exports[`DATETIME_FORMAT specifiers > formats token 'LL' 1`] = `
   "result": "February 12, 2026",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC', 'FMMonth') || ' ' || TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC', 'FMDD') || ', ' || TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
@@ -135,37 +135,37 @@ exports[`DATETIME_FORMAT specifiers > formats token 'LLL' 1`] = `
   "result": "February 12, 2026 3:04 PM",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC', 'FMMonth') || ' ' || TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC', 'FMDD') || ', ' || TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC', 'YYYY') || ' ' || TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC', 'FMHH12') || ':' || TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC', 'MI') || ' ' || TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
@@ -180,43 +180,43 @@ exports[`DATETIME_FORMAT specifiers > formats token 'LLLL' 1`] = `
   "result": "Thursday, February 12, 2026 3:04 PM",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC', 'FMDay') || ', ' || TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC', 'FMMonth') || ' ' || TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC', 'FMDD') || ', ' || TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC', 'YYYY') || ' ' || TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC', 'FMHH12') || ':' || TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC', 'MI') || ' ' || TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
@@ -231,19 +231,19 @@ exports[`DATETIME_FORMAT specifiers > formats token 'LT' 1`] = `
   "result": "3:04 PM",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC', 'FMHH12') || ':' || TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC', 'MI') || ' ' || TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
@@ -258,25 +258,25 @@ exports[`DATETIME_FORMAT specifiers > formats token 'LTS' 1`] = `
   "result": "3:04:05 PM",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC', 'FMHH12') || ':' || TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC', 'MI') || ':' || TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC', 'SS') || ' ' || TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
@@ -291,7 +291,7 @@ exports[`DATETIME_FORMAT specifiers > formats token 'M' 1`] = `
   "result": "2",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
@@ -306,7 +306,7 @@ exports[`DATETIME_FORMAT specifiers > formats token 'MM' 1`] = `
   "result": "02",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
@@ -321,7 +321,7 @@ exports[`DATETIME_FORMAT specifiers > formats token 'MMM' 1`] = `
   "result": "Feb",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
@@ -336,7 +336,7 @@ exports[`DATETIME_FORMAT specifiers > formats token 'MMMM' 1`] = `
   "result": "February",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
@@ -351,7 +351,7 @@ exports[`DATETIME_FORMAT specifiers > formats token 'SSS' 1`] = `
   "result": "678",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
@@ -366,7 +366,7 @@ exports[`DATETIME_FORMAT specifiers > formats token 'YY' 1`] = `
   "result": "26",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
@@ -381,7 +381,7 @@ exports[`DATETIME_FORMAT specifiers > formats token 'YYYY' 1`] = `
   "result": "2026",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
@@ -396,37 +396,37 @@ exports[`DATETIME_FORMAT specifiers > formats token 'Z' 1`] = `
   "result": "+00:00",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (CASE WHEN ROUND(EXTRACT(EPOCH FROM (((((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') - ((((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'))) / 60)::int >= 0 THEN '+' ELSE '-' END || LPAD((ABS(ROUND(EXTRACT(EPOCH FROM (((((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') - ((((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'))) / 60)::int) / 60)::int::text, 2, '0') || ':' || LPAD((ABS(ROUND(EXTRACT(EPOCH FROM (((((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') - ((((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
@@ -441,37 +441,37 @@ exports[`DATETIME_FORMAT specifiers > formats token 'ZZ' 1`] = `
   "result": "+0000",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE REPLACE((CASE WHEN ROUND(EXTRACT(EPOCH FROM (((((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') - ((((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'))) / 60)::int >= 0 THEN '+' ELSE '-' END || LPAD((ABS(ROUND(EXTRACT(EPOCH FROM (((((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') - ((((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'))) / 60)::int) / 60)::int::text, 2, '0') || ':' || LPAD((ABS(ROUND(EXTRACT(EPOCH FROM (((((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') - ((((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
@@ -486,7 +486,7 @@ exports[`DATETIME_FORMAT specifiers > formats token 'a' 1`] = `
   "result": "pm",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE LOWER(TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
@@ -501,7 +501,7 @@ exports[`DATETIME_FORMAT specifiers > formats token 'd' 1`] = `
   "result": "4",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE EXTRACT(DOW FROM ((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
@@ -516,7 +516,7 @@ exports[`DATETIME_FORMAT specifiers > formats token 'dd' 1`] = `
   "result": "Th",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE LEFT(TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
@@ -531,7 +531,7 @@ exports[`DATETIME_FORMAT specifiers > formats token 'ddd' 1`] = `
   "result": "Thu",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
@@ -546,7 +546,7 @@ exports[`DATETIME_FORMAT specifiers > formats token 'dddd' 1`] = `
   "result": "Thursday",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
@@ -561,7 +561,7 @@ exports[`DATETIME_FORMAT specifiers > formats token 'h' 1`] = `
   "result": "3",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
@@ -576,7 +576,7 @@ exports[`DATETIME_FORMAT specifiers > formats token 'hh' 1`] = `
   "result": "03",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
@@ -591,19 +591,19 @@ exports[`DATETIME_FORMAT specifiers > formats token 'l' 1`] = `
   "result": "2/12/2026",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC', 'FMMM') || '/' || TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC', 'FMDD') || '/' || TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
@@ -618,19 +618,19 @@ exports[`DATETIME_FORMAT specifiers > formats token 'll' 1`] = `
   "result": "Feb 12, 2026",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC', 'FMMon') || ' ' || TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC', 'FMDD') || ', ' || TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
@@ -645,37 +645,37 @@ exports[`DATETIME_FORMAT specifiers > formats token 'lll' 1`] = `
   "result": "Feb 12, 2026 3:04 PM",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC', 'FMMon') || ' ' || TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC', 'FMDD') || ', ' || TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC', 'YYYY') || ' ' || TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC', 'FMHH12') || ':' || TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC', 'MI') || ' ' || TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
@@ -690,43 +690,43 @@ exports[`DATETIME_FORMAT specifiers > formats token 'llll' 1`] = `
   "result": "Thu, Feb 12, 2026 3:04 PM",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC', 'FMDy') || ', ' || TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC', 'FMMon') || ' ' || TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC', 'FMDD') || ', ' || TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC', 'YYYY') || ' ' || TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC', 'FMHH12') || ':' || TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) END)) AT TIME ZONE 'UTC', 'MI') || ' ' || TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
@@ -741,7 +741,7 @@ exports[`DATETIME_FORMAT specifiers > formats token 'm' 1`] = `
   "result": "4",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
@@ -756,7 +756,7 @@ exports[`DATETIME_FORMAT specifiers > formats token 'mm' 1`] = `
   "result": "04",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
@@ -771,7 +771,7 @@ exports[`DATETIME_FORMAT specifiers > formats token 's' 1`] = `
   "result": "5",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
@@ -786,7 +786,7 @@ exports[`DATETIME_FORMAT specifiers > formats token 'ss' 1`] = `
   "result": "05",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE TO_CHAR(((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2026-02-12T15:04:05.678Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz

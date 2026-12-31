@@ -50,7 +50,9 @@ export const pluginUserSchema = z
 export const pluginCreatedBySchema = z.object({
   id: z.string(),
   name: z.string(),
-  email: z.string().email(),
+  email: z.string().email().optional().meta({
+    description: 'Only for official plugins, your own plugins, and instance administrators.',
+  }),
   avatar: z.string().optional(),
 });
 

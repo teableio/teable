@@ -413,7 +413,8 @@ export class CellValueMutateVisitor implements ICellValueSpecVisitor {
   private addSelectValue(
     fieldId: FieldId,
     rawValue: unknown,
-    kind: 'single' | 'multiple'
+    kind: 'single' | 'multiple',
+    stored: boolean
   ): Result<void, DomainError> {
     const result = this.getFieldAndDbName(fieldId.toString());
     if (result.isErr()) return err(result.error);
@@ -426,14 +427,18 @@ export class CellValueMutateVisitor implements ICellValueSpecVisitor {
     }
 
     if (kind === 'single' && field.type().equals(FieldType.singleSelect())) {
-      const mappedValue = this.mapSingleSelectValue(field as SingleSelectField, rawValue);
+      const mappedValue = stored
+        ? rawValue
+        : this.mapSingleSelectValue(field as SingleSelectField, rawValue);
       this.changedFieldIds.push(fieldId);
       this.setClauses[dbFieldName] = mappedValue ?? null;
       return ok(undefined);
     }
 
     if (kind === 'multiple' && field.type().equals(FieldType.multipleSelect())) {
-      const mappedValue = this.mapMultipleSelectValue(field as MultipleSelectField, rawValue);
+      const mappedValue = stored
+        ? rawValue
+        : this.mapMultipleSelectValue(field as MultipleSelectField, rawValue);
       this.changedFieldIds.push(fieldId);
       const value =
         mappedValue === null || mappedValue === undefined ? null : JSON.stringify(mappedValue);
@@ -469,11 +474,11 @@ export class CellValueMutateVisitor implements ICellValueSpecVisitor {
   // --- Select types ---
 
   visitSetSingleSelectValue(spec: SetSingleSelectValueSpec): Result<void, DomainError> {
-    return this.addSelectValue(spec.fieldId, spec.value.toValue(), 'single');
+    return this.addSelectValue(spec.fieldId, spec.value.toValue(), 'single', spec.stored);
   }
 
   visitSetMultipleSelectValue(spec: SetMultipleSelectValueSpec): Result<void, DomainError> {
-    return this.addSelectValue(spec.fieldId, spec.value.toValue(), 'multiple');
+    return this.addSelectValue(spec.fieldId, spec.value.toValue(), 'multiple', spec.stored);
   }
 
   // --- Other types ---

@@ -1,5 +1,5 @@
 /**
- * Notably for storybook (postcss-loader in .storybook/main.js) & independent releases
+ * For independent releases
  */
 module.exports = {
   plugins: {

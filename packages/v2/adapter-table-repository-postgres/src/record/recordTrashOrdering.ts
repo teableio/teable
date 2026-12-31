@@ -67,7 +67,8 @@ export async function admitTrashAction<DB>(db: Kysely<DB>, action: TrashAction):
       // Both this snapshot and a stream's admission hold the same per-table lock.
       await sql`INSERT INTO ${relations.receipts}(table_id, action_id, deletion_id, record_id, outcome)
         SELECT ${action.tableId}, ${action.id}, target.id, '', 'resetTarget' FROM (
-          SELECT id FROM ${relations.heads} WHERE table_id = ${action.tableId} AND resource_type <> 'deleteLinkRecovery'
+          SELECT id FROM ${relations.heads} WHERE table_id = ${action.tableId}
+            AND resource_type NOT IN ('deleteLinkRecovery', 'fieldUndoValues')
           UNION ALL
           SELECT DISTINCT CASE WHEN left(operation_id, 3) = 'opr' THEN operation_id ELSE 'opr' || operation_id END
           FROM ${relations.snapshots} WHERE table_id = ${action.tableId} AND reason = 'deleted'

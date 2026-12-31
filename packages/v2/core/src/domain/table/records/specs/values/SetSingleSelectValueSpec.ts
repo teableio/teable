@@ -14,7 +14,9 @@ import type { ICellValueSpecVisitor } from './ICellValueSpecVisitor';
 export class SetSingleSelectValueSpec extends MutateOnlySpec<TableRecord, ICellValueSpecVisitor> {
   constructor(
     readonly fieldId: FieldId,
-    readonly value: CellValue<string>
+    readonly value: CellValue<string>,
+    /** It comes from the storage of this field: not to be read as the id of a choice. */
+    readonly stored = false
   ) {
     super();
   }

@@ -3,6 +3,7 @@ import type { Result } from 'neverthrow';
 import type { DomainError } from '../domain/shared/DomainError';
 import type { OffsetPagination } from '../domain/shared/pagination/OffsetPagination';
 import type { ISpecification } from '../domain/shared/specification/ISpecification';
+import type { Field } from '../domain/table/fields/Field';
 import type { FieldId } from '../domain/table/fields/FieldId';
 import type { ViewCollaboratorField } from '../domain/table/methods/createViewCollaboratorsQueryPlan';
 import type { RecordId } from '../domain/table/records/RecordId';
@@ -355,6 +356,7 @@ export interface ITableRecordSearchMatch {
 }
 
 export type TableRecordAggregationValue = {
+  readonly clearedCellCount?: number;
   readonly fieldId: FieldId;
   readonly statisticFunc: TableRecordAggregationFunction;
   readonly value: number | string | null;
@@ -459,6 +461,8 @@ export interface ITableRecordCountQueryRepository extends ITableRecordQueryRepos
  * record reads. It is not a View repository or a second aggregate boundary.
  */
 export type ITableRecordAggregationOptions = {
+  /** Preview conversion loss alongside the filled count on the same scoped rows. */
+  readonly conversionTarget?: Field;
   readonly maxGroupPoints?: number;
   readonly search?: RecordQuerySearch;
   readonly searchAccessPath?: IRecordSearchAccessPath;

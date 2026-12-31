@@ -100,8 +100,12 @@ describePg('createHeadlessRuntime on a virgin PostgreSQL database', () => {
     const { connectionString } = await startPostgres(name, port);
 
     try {
-      // Exactly the documented shape: no ensureSchema.
-      const backend = { kind: 'postgres' as const, connectionString, bootstrap: true };
+      const backend = {
+        kind: 'postgres' as const,
+        connectionString,
+        bootstrap: true,
+        typeValidationSchema: 'FormulaHelpers',
+      };
       const first = await createHeadlessRuntime({ backend });
       let baseId: string;
       try {
@@ -119,6 +123,11 @@ describePg('createHeadlessRuntime on a virgin PostgreSQL database', () => {
 
       const second = await createHeadlessRuntime({ backend });
       try {
+        const regex = await second.queryRaw?.(
+          `SELECT regexp_replace('abc', "FormulaHelpers".teable_valid_regex('b'), 'x', 'g') AS valid,
+                  regexp_replace('abc', "FormulaHelpers".teable_valid_regex('('), 'x', 'g') AS invalid`
+        );
+        expect(regex?.rows).toEqual([{ valid: 'axc', invalid: null }]);
         const listed = unwrap(
           await second.queryBus.execute<ListBasesQuery, ListBasesResult>(
             createContext(),

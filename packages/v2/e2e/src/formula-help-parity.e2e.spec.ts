@@ -37,6 +37,7 @@ describe('v2 formula help parity (e2e)', () => {
       { name: 'floor_neg', expression: 'FLOOR(-2.41, 1)', expected: -2.5, kind: 'float' },
       { name: 'even_pos', expression: 'EVEN(0.1)', expected: 2, kind: 'exact' },
       { name: 'even_neg', expression: 'EVEN(-0.1)', expected: -2, kind: 'exact' },
+      { name: 'odd_decimal', expression: 'ODD(1.5)', expected: 3, kind: 'exact' },
       { name: 'roundup_neg', expression: 'ROUNDUP(-1.1, 0)', expected: -2, kind: 'exact' },
       { name: 'roundup_dec', expression: 'ROUNDUP(-1.23, 1)', expected: -1.3, kind: 'float' },
       { name: 'rounddown_neg', expression: 'ROUNDDOWN(-1.9, 0)', expected: -1, kind: 'exact' },
@@ -219,6 +220,70 @@ describe('v2 formula help parity (e2e)', () => {
         expect(val).toEqual(c.expected);
       }
     }
+  });
+
+  it('rounds ODD away from zero on field backfill and record updates', async () => {
+    const table = await ctx.createTable({
+      baseId: ctx.baseId,
+      name: uniqueName('ODD rounding'),
+      fields: [{ type: 'number', name: 'Value', isPrimary: true }],
+      views: [{ type: 'grid' }],
+    });
+    const valueId = getFieldIdByName(table.fields, 'Value');
+    const cases = [
+      [1.2, 3],
+      [3.5, 5],
+      [-1.2, -3],
+      [-2, -3],
+      [0, 1],
+      [3, 3],
+      [-3, -3],
+      [2, 3],
+      [0.1, 1],
+      [-0.1, -1],
+      [2.5, 3],
+    ] as const;
+    const records = await ctx.createRecords(
+      table.id,
+      cases.map(([value]) => ({ fields: { [valueId]: value } }))
+    );
+    const updated = await ctx.createField({
+      baseId: ctx.baseId,
+      tableId: table.id,
+      field: { type: 'formula', name: 'Odd', options: { expression: `ODD({${valueId}})` } },
+    });
+    const oddId = getFieldIdByName(updated.fields, 'Odd');
+    const withDependent = await ctx.createField({
+      baseId: ctx.baseId,
+      tableId: table.id,
+      field: { type: 'formula', name: 'Twice', options: { expression: `{${oddId}} * 2` } },
+    });
+    const twiceId = getFieldIdByName(withDependent.fields, 'Twice');
+    const readValues = async () => {
+      const rows = await ctx.listRecords(table.id);
+      for (const { fields } of rows) {
+        expect(fields[twiceId]).toBe(Number(fields[oddId]) * 2);
+      }
+      return new Map(rows.map(({ fields }) => [fields[valueId], fields[oddId]]));
+    };
+    expect(await readValues()).toEqual(new Map(cases));
+
+    // Seed the old results, then refresh the existing field without editing source rows.
+    const changeExpression = (expression: string) =>
+      ctx.updateField({
+        tableId: table.id,
+        fieldId: oddId,
+        field: { type: 'formula', options: { expression } },
+      });
+    await changeExpression(`2 * FLOOR({${valueId}} / 2) + 1`);
+    const previous = await readValues();
+    expect([previous.get(1.2), previous.get(-2)]).toEqual([1, -1]);
+    await changeExpression(`(ODD({${valueId}}))`);
+    expect(await readValues()).toEqual(new Map(cases));
+
+    await ctx.updateRecord(table.id, records[0].id, { [valueId]: -4 });
+    const refreshed = await ctx.listRecords(table.id);
+    expect(refreshed.find((row) => row.id === records[0].id)?.fields[oddId]).toBe(-5);
   });
 
   it('evaluates field references for VALUE, DATETIME_PARSE, T, COUNT*, and ARRAY_*', async () => {

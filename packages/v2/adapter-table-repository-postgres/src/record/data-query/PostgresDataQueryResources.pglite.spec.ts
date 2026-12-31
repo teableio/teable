@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import {
   ActorId,
   DefaultTableMapper,
@@ -10,15 +11,20 @@ import { DataQueryDefinition, DataQueryService } from '@teable/v2-data-query';
 import { FormulaSqlPgTranslator, Pg16TypeValidationStrategy } from '@teable/v2-formula-sql-pg';
 import { sql } from 'kysely';
 import { ok } from 'neverthrow';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import {
   createPGliteDb,
   type PGliteTestDb,
 } from '../../schema/visitors/__tests__/helpers/createPGliteDb';
+import { installRegexpValidation } from '../../shared/installRegexpValidation';
 import { dataQueryExecutionError } from './dataQueryExecutionError';
 import { PostgresDataQueryExecutor } from './PostgresDataQueryExecutor';
 
+const regexpMigration = new URL(
+  '../../../../../db-main-prisma/prisma/postgres/migrations/20261230141500_add_valid_regex/migration.sql',
+  import.meta.url
+);
 const tableId = `tbl${'r'.repeat(16)}`;
 const titleId = `fld${'t'.repeat(16)}`;
 const countId = `fld${'c'.repeat(16)}`;
@@ -70,9 +76,15 @@ const definition = (formula: string) =>
 describe('query formula intermediate text resource limits', () => {
   let database: PGliteTestDb;
   let service: DataQueryService;
+  let migrationSql: string;
+
+  beforeAll(async () => {
+    migrationSql = await readFile(regexpMigration, 'utf8');
+  });
 
   beforeEach(async () => {
     database = await createPGliteDb();
+    await sql.raw(migrationSql).execute(database.db);
     const table = new DefaultTableMapper().toDomain(tableDto)._unsafeUnwrap();
     service = new DataQueryService(
       { findOne: async () => ok(table) },
@@ -228,6 +240,12 @@ describe('query formula intermediate text resource limits', () => {
     ['no matches despite a large replacement', 'SUBSTITUTE("aa", "x", REPT("x", 1048576))', 'aa'],
     ['a shrinking replacement', 'SUBSTITUTE("界界x", "界", "")', 'x'],
     ['null input', 'SUBSTITUTE(BLANK(), "x", "y")', null],
+    ['invalid regex', 'REGEXP_REPLACE("abc", "(", "x")', null],
+    [
+      'invalid regex with a large replacement',
+      'REGEXP_REPLACE("abc", "[", REPT("x", 524288))',
+      null,
+    ],
     ['concat blanks', 'CONCATENATE("a", BLANK(), "b")', 'ab'],
     ['operator concat blanks', 'BLANK() & (BLANK() & BLANK())', ''],
     ['operator concat order', '{title} & (BLANK() & "🙂" & "z")', 'a🙂z'],
@@ -283,6 +301,28 @@ describe('query formula intermediate text resource limits', () => {
     }
   );
 
+  it('bootstraps regex evaluation in a custom validation schema across restarts', async () => {
+    const schema = 'Data"Plane';
+    await installRegexpValidation(database.db, schema);
+    await installRegexpValidation(database.db, schema);
+    const translator = new FormulaSqlPgTranslator({
+      references: new Map(),
+      tableAlias: 'input',
+      typeValidationStrategy: new Pg16TypeValidationStrategy(schema),
+    });
+    const expression = translator
+      .translateExpression('REGEXP_REPLACE("abc", "(?i)B", "x")')
+      ._unsafeUnwrap();
+    const rendered = translator
+      .renderExpression(expression, (result) => result.valueSql)
+      ._unsafeUnwrap();
+    const helper = sql.id(schema, 'teable_valid_regex');
+    const result =
+      await sql`SELECT ${sql.raw(rendered)} AS valid, ${helper}('(') AS invalid`.execute(
+        database.db
+      );
+    expect(result.rows).toEqual([{ valid: 'axc', invalid: null }]);
+  });
   it('leaves stored formula translation outside the query byte cap', async () => {
     const translator = new FormulaSqlPgTranslator({
       references: new Map(),

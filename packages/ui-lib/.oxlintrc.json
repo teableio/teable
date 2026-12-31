@@ -6,18 +6,9 @@
     "../eslint-config-bases/src/bases/sonar.json",
     "../eslint-config-bases/src/bases/jest.json",
     "../eslint-config-bases/src/bases/rtl.json",
-    "../eslint-config-bases/src/bases/storybook.json",
     "../eslint-config-bases/src/bases/react.json"
   ],
-  "ignorePatterns": [
-    ".*",
-    "build",
-    "dist",
-    "storybook-static",
-    "next-env.d.ts",
-    "/storybook-static",
-    "tailwind.shadcnui.config.js"
-  ],
+  "ignorePatterns": [".*", "build", "dist", "next-env.d.ts", "tailwind.shadcnui.config.js"],
   "settings": {
     "import/resolver": {
       "typescript": {}

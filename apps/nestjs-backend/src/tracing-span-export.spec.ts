@@ -401,7 +401,7 @@ describe('createSmartSpanProcessor', () => {
     }
   });
 
-  it('records the ratio outcome only when the buffered detail spans are discarded', async () => {
+  it('records nothing when the buffered detail spans are discarded', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const start = Date.now();
     const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
@@ -411,15 +411,9 @@ describe('createSmartSpanProcessor', () => {
       startSpan(processor, root);
       runSpan(processor, makeSpan({ name: 'fast-child' }));
       processor.onEnd(root);
-      // Still lingering: a late error could still promote the trace, so no decision yet.
-      expect(log.mock.calls.map(([message]) => String(message))).toEqual([]);
-
       vi.setSystemTime(start + SETTLED_LINGER_MS + 60_000);
       runSpan(processor, makeSpan({ traceId: findTraceIds(2, false)[1], name: 'other' }));
-      const messages = log.mock.calls.map(([message]) => String(message));
-      expect(messages).toContainEqual(expect.stringContaining('"reason":"ratio"'));
-      expect(messages).toContainEqual(expect.stringContaining('"bufferedSpans":1'));
-      expect(messages).toContainEqual(expect.stringContaining('"selected":false'));
+      expect(log).not.toHaveBeenCalled();
     } finally {
       log.mockRestore();
     }

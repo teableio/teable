@@ -16,6 +16,7 @@ import { TableLifecycleModule } from '../table-lifecycle/table-lifecycle.module'
 import { UserModule } from '../user/user.module';
 import { V2Module } from '../v2/v2.module';
 import { ViewOpenApiV2Module } from '../view/open-api/view-open-api-v2.module';
+import { FieldTrashUndoCleanupCoreModule } from './cleanup/field-trash-undo-cleanup.module';
 import { TableTrashListener } from './listener/table-trash.listener';
 import { TRASH_RESOURCE_HANDLERS } from './resource/trash-resource-handler';
 import { TrashResourceHandlerRegistry } from './resource/trash-resource-handler.registry';
@@ -42,6 +43,7 @@ import { V2TableTrashService } from './v2-table-trash.service';
     ViewOpenApiV2Module,
     TableLifecycleModule,
     DashboardModule,
+    FieldTrashUndoCleanupCoreModule,
     BaseNodeFolderModule,
     BaseNodeModule,
   ],

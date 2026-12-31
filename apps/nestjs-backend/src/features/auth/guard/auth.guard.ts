@@ -2,6 +2,7 @@ import type { ExecutionContext } from '@nestjs/common';
 import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { AuthGuard as PassportAuthGuard } from '@nestjs/passport';
+import { trace } from '@opentelemetry/api';
 import { isAnonymous } from '@teable/core';
 import { ClsService } from 'nestjs-cls';
 import type { IClsStore } from '../../../types/cls';
@@ -37,7 +38,17 @@ export class AuthGuard extends PassportAuthGuard([
     if (!isAllowAnonymous && isAnonymous(this.cls.get('user.id'))) {
       throw new UnauthorizedException();
     }
+    this.traceCaller();
     return result;
+  }
+
+  // RouteTracingInterceptor sets this too, but interceptors do not run for a request that a
+  // later guard refuses, and those are the requests whose caller matters most.
+  private traceCaller() {
+    const userId = this.cls.get('user.id');
+    if (userId) {
+      trace.getActiveSpan()?.setAttribute('teable.user.id', userId);
+    }
   }
 
   async canActivate(context: ExecutionContext) {

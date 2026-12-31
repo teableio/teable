@@ -1,10 +1,12 @@
 import { err, ok } from 'neverthrow';
 import type { Result } from 'neverthrow';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import type { ApplyFieldSnapshotCommand } from '../../commands/ApplyFieldSnapshotCommand';
+import { ApplyFieldSnapshotCommand } from '../../commands/ApplyFieldSnapshotCommand';
+import { ApplyFieldSnapshotsCommand } from '../../commands/ApplyFieldSnapshotsCommand';
 import type { ApplyRecordOrdersCommand } from '../../commands/ApplyRecordOrdersCommand';
 import type { ApplyViewSnapshotCommand } from '../../commands/ApplyViewSnapshotCommand';
+import { ConsumeFieldTrashCommand } from '../../commands/ConsumeFieldTrashCommand';
 import { DeleteFieldCommand } from '../../commands/DeleteFieldCommand';
 import { DeleteFieldsCommand } from '../../commands/DeleteFieldsCommand';
 import type { DeleteRecordsCommand } from '../../commands/DeleteRecordsCommand';
@@ -14,20 +16,33 @@ import type { EnableViewShareCommand } from '../../commands/EnableViewShareComma
 import type { ReplayFieldTypeConversionCommand } from '../../commands/ReplayFieldTypeConversionCommand';
 import type { RestoreRecordsCommand } from '../../commands/RestoreRecordsCommand';
 import type { SetButtonValueCommand } from '../../commands/SetButtonValueCommand';
-import type { UpdateRecordCommand } from '../../commands/UpdateRecordCommand';
-import type { UpdateRecordsCommand } from '../../commands/UpdateRecordsCommand';
+import { UpdateRecordCommand } from '../../commands/UpdateRecordCommand';
+import { UpdateRecordsCommand } from '../../commands/UpdateRecordsCommand';
 import { ActorId } from '../../domain/shared/ActorId';
 import { domainError, type DomainError } from '../../domain/shared/DomainError';
 import { RecordId } from '../../domain/table/records/RecordId';
+import type { Table } from '../../domain/table/Table';
 import { TableId } from '../../domain/table/TableId';
 import type { ICommandBus } from '../../ports/CommandBus';
 import type { IExecutionContext } from '../../ports/ExecutionContext';
 import { startOperationAttribution } from '../../ports/ExecutionContext';
+import {
+  FIELD_TRASH_VALUES_MISSING,
+  fieldTrashValuesMissing,
+  type FieldTrashRestored,
+} from '../../ports/FieldTrashRepository';
 import { MemoryUndoRedoStore } from '../../ports/memory/MemoryUndoRedoStore';
 import type { ISpan, ITracer, SpanAttributes } from '../../ports/Tracer';
 import { TeableSpanAttributes } from '../../ports/Tracer';
-import { createUndoRedoCommand, type UndoEntry, type UndoScope } from '../../ports/UndoRedoStore';
-
+import {
+  createUndoRedoCommand,
+  flattenUndoRedoCommands,
+  type UndoEntry,
+  type UndoRedoApplyFieldSnapshotsCommandData,
+  type UndoRedoCommandData,
+  type UndoScope,
+} from '../../ports/UndoRedoStore';
+import type { FieldDeletionPreparation } from './FieldDeletionPreparationService';
 import {
   toUndoRedoStackAppendContext,
   toUndoRedoStackReplayContext,
@@ -67,6 +82,79 @@ class FakeCommandBus implements ICommandBus {
       }
     }
     return ok(undefined as TResult);
+  }
+}
+
+/** Restores fields from trash rows and consumes them, as the field undo handlers do. */
+class FieldTrashCommandBus extends FakeCommandBus {
+  readonly restored: string[] = [];
+
+  constructor(readonly trashRows: Set<string>) {
+    super();
+  }
+
+  override async execute<TCommand, TResult>(
+    context: IExecutionContext,
+    command: TCommand
+  ): Promise<Result<TResult, DomainError>> {
+    const result = await super.execute<TCommand, TResult>(context, command);
+    if (result.isErr()) return result;
+    if (command instanceof ApplyFieldSnapshotsCommand) {
+      if (command.valueFieldIds.size && !this.trashRows.has(command.recordValuesTrashId)) {
+        return err(
+          domainError.conflict({ message: 'values gone', code: FIELD_TRASH_VALUES_MISSING })
+        );
+      }
+      this.restored.push(...command.snapshots.map((snapshot) => snapshot.field.id));
+    }
+    if (command instanceof ConsumeFieldTrashCommand) this.trashRows.delete(command.trashId);
+    return result;
+  }
+}
+
+/** Also keeps the table's field ids: record writes to a field it lacks fail as the handlers do. */
+class TableFieldsCommandBus extends FieldTrashCommandBus {
+  constructor(
+    trashRows: Set<string>,
+    readonly fields: Set<string>
+  ) {
+    super(trashRows);
+  }
+
+  override async execute<TCommand, TResult>(
+    context: IExecutionContext,
+    command: TCommand
+  ): Promise<Result<TResult, DomainError>> {
+    const result = await super.execute<TCommand, TResult>(context, command);
+    if (result.isErr()) return result;
+    const written =
+      command instanceof UpdateRecordCommand
+        ? [command.fieldValues]
+        : command instanceof UpdateRecordsCommand
+          ? (command.records ?? []).map((record) => record.fieldValues)
+          : [];
+    if (written.some((values) => [...values.keys()].some((id) => !this.fields.has(id)))) {
+      return err(domainError.notFound({ message: 'Field not found' }));
+    }
+    if (command instanceof ApplyFieldSnapshotCommand) this.fields.add(command.snapshot.field.id);
+    if (command instanceof ApplyFieldSnapshotsCommand) {
+      for (const snapshot of command.snapshots) this.fields.add(snapshot.field.id);
+    }
+    return result;
+  }
+}
+
+class FlakyProgressStore extends MemoryUndoRedoStore {
+  constructor(public failAtLeafIndex: number | undefined) {
+    super();
+  }
+
+  override async markProgress(scope: UndoScope, token: string, executedLeafIndex: number) {
+    if (this.failAtLeafIndex === executedLeafIndex) {
+      this.failAtLeafIndex = undefined;
+      return err(domainError.unexpected({ message: 'progress failed' }));
+    }
+    return super.markProgress(scope, token, executedLeafIndex);
   }
 }
 
@@ -540,6 +628,472 @@ describe('UndoRedoStackService', () => {
     expect(applyFieldSnapshotCommand.snapshot.field.id).toBe(fieldId);
   });
 
+  it('tells the leaf that makes a field once more from one that changes it', async () => {
+    const store = new FlakyProgressStore(undefined);
+    const bus = new FakeCommandBus();
+    const service = new UndoRedoStackService(store, bus);
+    const context = buildContext();
+    const { tableId } = buildRecordIds();
+    const target = { baseId: `bse${'f'.repeat(16)}`, tableId: tableId.toString() };
+    const [created, other] = ['g', 'h'].map((letter) => `fld${letter.repeat(16)}`);
+    const apply = (id: string, name: string) =>
+      createUndoRedoCommand('ApplyFieldSnapshot', {
+        ...target,
+        snapshot: { field: { id, name, type: 'singleSelect' }, views: [] },
+      });
+    // Like a paste into a column it creates, whose values are choices of that and of another one.
+    const redo = [
+      apply(created!, 'Created'),
+      apply(created!, 'With choices'),
+      apply(other!, 'Other with choices'),
+    ];
+    await service.appendEntry(toUndoRedoStackAppendContext(context), tableId, {
+      undoCommand: createUndoRedoCommand('Batch', [
+        apply(other!, 'Other'),
+        createUndoRedoCommand('DeleteField', { ...target, fieldId: created! }),
+      ]),
+      redoCommand: createUndoRedoCommand('Batch', redo),
+    });
+    const replay = (mode: 'applyUndo' | 'applyRedo') =>
+      service[mode](toUndoRedoStackReplayContext(context), tableId, context.windowId);
+    const applied = () =>
+      bus.commands
+        .splice(0)
+        .flatMap((command) =>
+          command instanceof ApplyFieldSnapshotCommand
+            ? [[command.snapshot.field.name, command.isCreationRedo]]
+            : []
+        );
+    expect((await replay('applyUndo')).isOk()).toBe(true);
+    expect(applied()).toEqual([['Other', false]]);
+
+    store.failAtLeafIndex = 2;
+    expect((await replay('applyRedo')).isErr()).toBe(true);
+    expect(applied()).toEqual([
+      ['Created', true],
+      ['With choices', false],
+    ]);
+    expect((await replay('applyRedo')).isOk()).toBe(true);
+    expect(applied()).toEqual([
+      ['With choices', false],
+      ['Other with choices', false],
+    ]);
+  });
+
+  describe('a field delete whose values are in the trash', () => {
+    const trashId = 'field-trash';
+    const baseId = `bse${'f'.repeat(16)}`;
+    const fieldIds = [`fld${'g'.repeat(16)}`, `fld${'h'.repeat(16)}`];
+    const [amount, title, formula] = [
+      `fld${'i'.repeat(16)}`,
+      `fld${'j'.repeat(16)}`,
+      `fld${'k'.repeat(16)}`,
+    ];
+
+    const noted = (...ids: string[]) =>
+      new Map<string, FieldTrashRestored>(ids.map((id) => [id, 'field']));
+
+    const deleteEntry = (
+      tableId: TableId,
+      // A computed field keeps no values in the row.
+      targets: ReadonlyArray<{ fieldId: string; values?: boolean }>
+    ) => ({
+      undoCommand: createUndoRedoCommand('Batch', [
+        createUndoRedoCommand('ApplyFieldSnapshots', {
+          baseId,
+          tableId: tableId.toString(),
+          snapshots: targets.map((target) => ({
+            field: { id: target.fieldId, name: 'Deleted', type: 'singleLineText' as const },
+            views: [],
+          })),
+          recordValuesTrashId: trashId,
+          valueFieldIds: targets.filter((target) => target.values).map((target) => target.fieldId),
+        }),
+        createUndoRedoCommand('ConsumeFieldTrash', { tableId: tableId.toString(), trashId }),
+      ]),
+      redoCommand: createUndoRedoCommand('DeleteFields', {
+        baseId,
+        tableId: tableId.toString(),
+        fieldIds: targets.map((target) => target.fieldId),
+        trashId,
+      }),
+    });
+
+    const fieldTrashRows = (rows: ReadonlySet<string>) => ({
+      checkFieldTrashRecordValues: async (
+        _context: IExecutionContext,
+        _table: string,
+        id: string
+      ) => (rows.has(id) ? ok(undefined) : err(fieldTrashValuesMissing())),
+      getFieldTrashRestoredFields: vi.fn(
+        async (
+          _context: IExecutionContext,
+          _table: string,
+          id: string
+        ): Promise<Result<ReadonlyMap<string, FieldTrashRestored>, DomainError>> =>
+          rows.has(id) ? ok(new Map()) : err(fieldTrashValuesMissing())
+      ),
+    });
+
+    const tableWith = (fields: ReadonlySet<string>) => ({
+      getById: vi.fn(async (): Promise<Result<Table, DomainError>> =>
+        ok({
+          getFields: () => [...fields].map((id) => ({ id: () => ({ toString: () => id }) })),
+        } as unknown as Table)
+      ),
+    });
+
+    /** A stack whose table has only the given fields and whose trash has only the given rows. */
+    const setUp = (fields: ReadonlyArray<string>, trashRows: ReadonlyArray<string> = []) => {
+      const store = new MemoryUndoRedoStore();
+      const bus = new TableFieldsCommandBus(new Set(trashRows), new Set(fields));
+      const table = tableWith(bus.fields);
+      const trash = fieldTrashRows(bus.trashRows);
+      const service = new UndoRedoStackService(store, bus, undefined, trash, table);
+      const context = buildContext();
+      const replayContext = toUndoRedoStackReplayContext(context);
+      const { tableId, recordId } = buildRecordIds();
+      const update = (fields: Record<string, unknown>, id: string = recordId.toString()) =>
+        createUndoRedoCommand('UpdateRecord', {
+          tableId: tableId.toString(),
+          recordId: id,
+          fields,
+          fieldKeyType: 'id',
+          typecast: false,
+        });
+      const append = async (
+        entries: ReadonlyArray<Parameters<UndoRedoStackService['appendEntry']>[2]>
+      ) => {
+        for (const entry of entries) {
+          (
+            await service.appendEntry(toUndoRedoStackAppendContext(context), tableId, entry)
+          )._unsafeUnwrap();
+        }
+      };
+      return {
+        bus,
+        table,
+        trash,
+        tableId,
+        update,
+        append,
+        undo: () => service.applyUndo(replayContext, tableId),
+        redo: () => service.applyRedo(replayContext, tableId),
+        /** The commands executed since the last call. */
+        executed: () => bus.commands.splice(0),
+      };
+    };
+
+    const valuesOf = (command: unknown) =>
+      Object.fromEntries((command as UpdateRecordCommand).fieldValues);
+
+    it.each([
+      ['the only field is restored', 1, 1, 2],
+      ['the trash row of one field is consumed', 1, 2, 1],
+      ['both fields are restored', 2, 1, 2],
+      ['the trash row of two fields is consumed', 2, 2, 1],
+    ])(
+      'can be undone again when progress is not stored after %s',
+      async (_name, count, failAtLeafIndex, retriedLeaves) => {
+        const store = new FlakyProgressStore(failAtLeafIndex);
+        const bus = new FieldTrashCommandBus(new Set([trashId]));
+        // The retry checks the row only for a restore it still has to run: after the row is
+        // consumed there is none.
+        const service = new UndoRedoStackService(
+          store,
+          bus,
+          undefined,
+          fieldTrashRows(bus.trashRows)
+        );
+        const context = buildContext();
+        const { tableId } = buildRecordIds();
+        const targets = fieldIds.slice(0, count).map((fieldId) => ({ fieldId, values: true }));
+        (
+          await service.appendEntry(
+            toUndoRedoStackAppendContext(context),
+            tableId,
+            deleteEntry(tableId, targets)
+          )
+        )._unsafeUnwrap();
+
+        const failed = await service.applyUndo(toUndoRedoStackReplayContext(context), tableId);
+        expect(failed._unsafeUnwrapErr().message).toBe('progress failed');
+        expect(bus.restored).toEqual(targets.map((target) => target.fieldId));
+        bus.commands.length = 0;
+
+        const retried = await service.applyUndo(toUndoRedoStackReplayContext(context), tableId);
+        expect(retried._unsafeUnwrap()).toEqual({ entryCount: 1 });
+        expect(bus.commands).toHaveLength(retriedLeaves);
+        expect(bus.lastCommand).toBeInstanceOf(ConsumeFieldTrashCommand);
+        expect([...bus.trashRows]).toEqual([]);
+      }
+    );
+
+    it.each<
+      [string, () => Result<ReadonlyMap<string, FieldTrashRestored>, DomainError>, number, string?]
+    >([
+      ['after the fields when they are as it left them', () => ok(noted(amount, title)), 1],
+      ['with the fields when one was deleted without its values', () => ok(noted(amount)), 2],
+      [
+        'with the fields when one is back by another way since',
+        () => ok(new Map([...noted(amount), [title, 'elsewhere' as const]])),
+        2,
+      ],
+      ['after the fields when the row is gone', () => err(fieldTrashValuesMissing()), 1],
+      [
+        'nowhere when the row cannot be read',
+        () => err(domainError.infrastructure({ message: 'no trash' })),
+        0,
+        'no trash',
+      ],
+    ])('goes on %s', async (_where, restored, retriedLeaves, failure) => {
+      const stack = setUp([title], [trashId]);
+      const targets = [amount, title].map((fieldId) => ({ fieldId, values: true }));
+      await stack.append([deleteEntry(stack.tableId, targets)]);
+      // The fields are back; removing the row fails.
+      stack.bus.failAfterRemaining = 2;
+      expect((await stack.undo())._unsafeUnwrapErr().message).toBe('replay failed');
+      expect(stack.trash.getFieldTrashRestoredFields).not.toHaveBeenCalled();
+      stack.executed();
+
+      stack.trash.getFieldTrashRestoredFields.mockResolvedValue(restored());
+      const retried = await stack.undo();
+      expect(retried.isErr() ? retried.error.message : undefined).toBe(failure);
+      expect(stack.executed()).toHaveLength(retriedLeaves);
+      expect([...stack.bus.trashRows]).toEqual(failure ? [trashId] : []);
+    });
+
+    it.each([
+      ['with the older change when the table lacks the field', [title], 0],
+      ['alone when the field was restored by hand', [title, amount], 1],
+    ])('leaves the history %s', async (_what, fields, older) => {
+      const stack = setUp(fields);
+      await stack.append([
+        {
+          undoCommand: stack.update({ [title]: 'before', [amount]: 42 }),
+          redoCommand: stack.update({ [title]: 'after', [amount]: 43 }),
+        },
+        deleteEntry(stack.tableId, [{ fieldId: amount, values: true }]),
+        {
+          undoCommand: stack.update({ [title]: 'after' }),
+          redoCommand: stack.update({ [title]: 'later' }),
+        },
+      ]);
+      (await stack.undo())._unsafeUnwrap();
+      stack.executed();
+
+      expect((await stack.undo())._unsafeUnwrapErr().code).toBe(FIELD_TRASH_VALUES_MISSING);
+      expect(stack.executed()).toEqual([]);
+
+      const undone = (await stack.undo())._unsafeUnwrap();
+      expect(undone).toEqual(older ? { entryCount: 1 } : null);
+      expect(stack.executed().map(valuesOf)).toEqual(
+        older ? [{ [title]: 'before', [amount]: 42 }] : []
+      );
+      expect((await stack.undo())._unsafeUnwrap()).toBeNull();
+
+      // The delete cannot be redone; what came after it can.
+      const redone: unknown[] = [];
+      while ((await stack.redo())._unsafeUnwrap()) redone.push(...stack.executed().map(valuesOf));
+      expect(redone).toEqual([
+        ...(older ? [{ [title]: 'after', [amount]: 43 }] : []),
+        { [title]: 'later' },
+      ]);
+    });
+
+    it('drops the older changes when only some of the deleted fields are back', async () => {
+      const stack = setUp([title, amount]);
+      await stack.append([
+        { undoCommand: stack.update({ [title]: 'before' }), redoCommand: stack.update({}) },
+        deleteEntry(stack.tableId, [{ fieldId: amount, values: true }, { fieldId: formula }]),
+      ]);
+
+      expect((await stack.undo())._unsafeUnwrapErr().code).toBe(FIELD_TRASH_VALUES_MISSING);
+      expect((await stack.undo())._unsafeUnwrap()).toBeNull();
+      expect(stack.executed()).toEqual([]);
+    });
+
+    it('keeps the history while the table cannot be read', async () => {
+      const stack = setUp([title]);
+      await stack.append([
+        { undoCommand: stack.update({ [title]: 'before' }), redoCommand: stack.update({}) },
+        deleteEntry(stack.tableId, [{ fieldId: amount, values: true }]),
+      ]);
+
+      stack.table.getById.mockResolvedValueOnce(
+        err(domainError.infrastructure({ message: 'no table' }))
+      );
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        expect((await stack.undo())._unsafeUnwrapErr().code).toBe(FIELD_TRASH_VALUES_MISSING);
+      }
+      expect((await stack.undo())._unsafeUnwrap()).toBeNull();
+    });
+
+    it.each([
+      ['before', true],
+      ['after', false],
+    ])(
+      'is dropped before any write when a computed field comes %s the one whose values are gone',
+      async (_order, computedFirst) => {
+        const stack = setUp([title]);
+        const targets = [{ fieldId: formula }, { fieldId: amount, values: true }];
+        await stack.append([
+          { undoCommand: stack.update({ [title]: 'before' }), redoCommand: stack.update({}) },
+          deleteEntry(stack.tableId, computedFirst ? targets : [...targets].reverse()),
+        ]);
+
+        const lost = await stack.undo();
+        expect(lost._unsafeUnwrapErr().code).toBe(FIELD_TRASH_VALUES_MISSING);
+        expect(stack.executed()).toEqual([]);
+        expect([...stack.bus.fields]).toEqual([title]);
+
+        expect((await stack.undo())._unsafeUnwrap()).toBeNull();
+      }
+    );
+
+    describe('after a redo that recorded its undo anew', () => {
+      const preparation = {
+        views: [],
+        projectedTablesById: new Map(),
+      } as unknown as FieldDeletionPreparation;
+
+      /** Has each field delete record `undoOf` its fields as the undo of its entry. */
+      const recordOnDelete = (
+        stack: ReturnType<typeof setUp>,
+        undoOf: (fieldIds: ReadonlyArray<string>) => UndoRedoCommandData
+      ) => {
+        stack.bus.beforeExecute = async () => {
+          const command = stack.bus.lastCommand;
+          if (command instanceof DeleteFieldCommand) {
+            const undo = undoOf([command.fieldId.toString()]);
+            (await command.refreshInverse!(preparation, undo))._unsafeUnwrap();
+          } else if (command instanceof DeleteFieldsCommand) {
+            const undo = undoOf(command.fieldIds.map(String));
+            (await command.refreshInverse!(preparation, undo))._unsafeUnwrap();
+          }
+        };
+      };
+
+      it.each(['DeleteField', 'DeleteFields'] as const)(
+        'asks for the values the redo deleted, not those of the first delete (%s)',
+        async (type) => {
+          const stack = setUp([title, formula]);
+          const target = { baseId, tableId: stack.tableId.toString(), trashId };
+          await stack.append([
+            { undoCommand: stack.update({ [title]: 'before' }), redoCommand: stack.update({}) },
+            {
+              ...deleteEntry(stack.tableId, [{ fieldId: formula }]),
+              redoCommand:
+                type === 'DeleteField'
+                  ? createUndoRedoCommand(type, { ...target, fieldId: formula })
+                  : createUndoRedoCommand(type, { ...target, fieldIds: [formula] }),
+            },
+          ]);
+          // The first delete was of a formula: its undo does without the row.
+          (await stack.undo())._unsafeUnwrap();
+          expect(stack.executed()).toHaveLength(2);
+
+          // Another window made it a number; the redo has values to bring back.
+          recordOnDelete(
+            stack,
+            ([fieldId]) =>
+              deleteEntry(stack.tableId, [{ fieldId: fieldId!, values: true }]).undoCommand
+          );
+          (await stack.redo())._unsafeUnwrap();
+          stack.executed();
+
+          // Then the row went. The field was restored from it by hand: it stays as it is.
+          expect((await stack.undo())._unsafeUnwrapErr().code).toBe(FIELD_TRASH_VALUES_MISSING);
+          expect(stack.executed()).toEqual([]);
+          expect((await stack.undo())._unsafeUnwrap()).toEqual({ entryCount: 1 });
+          expect(stack.executed().map(valuesOf)).toEqual([{ [title]: 'before' }]);
+        }
+      );
+
+      it.each([
+        ['the delete', 'delete not done'],
+        ['nothing', undefined],
+      ])(
+        'names the readers in other bases found by any delete of the field, when a redo fails with %s',
+        async (_what, failure) => {
+          const stack = setUp([]);
+          const targets = [{ fieldId: amount }];
+          const found = ['fldEarlier', 'fldLater'];
+          // As the repository and the handler do: the ids, the new undo, what is left to add to it.
+          stack.bus.beforeExecute = async () => {
+            const command = stack.bus.lastCommand;
+            if (!(command instanceof DeleteFieldsCommand)) return;
+            const { undoRedo } = stack.bus.lastContext!;
+            const ids = undoRedo!.deletedFieldReferences!.get(amount) ?? [];
+            undoRedo!.deletedFieldReferences!.set(amount, [...ids, found.shift()!]);
+            const { undoCommand } = deleteEntry(stack.tableId, targets);
+            (await command.refreshInverse!(preparation, undoCommand))._unsafeUnwrap();
+            if (found.length === 0 || !failure) {
+              (await undoRedo!.saveFieldInverse!())._unsafeUnwrap();
+            } else {
+              stack.bus.failWith = domainError.unexpected({ message: failure });
+            }
+          };
+          const entry = deleteEntry(stack.tableId, targets);
+          const [restore, consume] = flattenUndoRedoCommands(entry.undoCommand);
+          const { payload } = restore as UndoRedoApplyFieldSnapshotsCommandData;
+          await stack.append([
+            {
+              ...entry,
+              undoCommand: createUndoRedoCommand('Batch', [
+                createUndoRedoCommand('ApplyFieldSnapshots', {
+                  ...payload,
+                  snapshots: payload.snapshots.map((snapshot) => ({
+                    ...snapshot,
+                    crossBaseDependentFieldIds: ['fldFirst'],
+                  })),
+                }),
+                consume!,
+              ]),
+            },
+          ]);
+          (await stack.undo())._unsafeUnwrap();
+          const redone = await stack.redo();
+          expect(redone.isErr() ? redone.error.message : undefined).toBe(failure);
+          if (!failure) (await stack.undo())._unsafeUnwrap();
+          (await stack.redo())._unsafeUnwrap();
+          stack.executed();
+
+          (await stack.undo())._unsafeUnwrap();
+          const [undone] = stack.executed() as [ApplyFieldSnapshotsCommand];
+          expect(undone.snapshots[0]!.crossBaseDependentFieldIds).toEqual([
+            'fldFirst',
+            'fldEarlier',
+            'fldLater',
+          ]);
+        }
+      );
+
+      it('undoes each delete of a group as its own redo recorded it', async () => {
+        const stack = setUp([], [trashId]);
+        await stack.append(
+          [amount, title].map((fieldId, index) => ({
+            groupId: 'two-deletes',
+            groupPosition: index === 0 ? ('start' as const) : ('continue' as const),
+            ...deleteEntry(stack.tableId, [{ fieldId }]),
+          }))
+        );
+        expect((await stack.undo())._unsafeUnwrap()).toEqual({ entryCount: 2 });
+        recordOnDelete(
+          stack,
+          ([fieldId]) =>
+            deleteEntry(stack.tableId, [{ fieldId: formula }, { fieldId: fieldId! }]).undoCommand
+        );
+        expect((await stack.redo())._unsafeUnwrap()).toEqual({ entryCount: 2 });
+        stack.bus.restored.length = 0;
+
+        expect((await stack.undo())._unsafeUnwrap()).toEqual({ entryCount: 2 });
+        // The last delete is undone first.
+        expect(stack.bus.restored).toEqual([formula, title, formula, amount]);
+      });
+    });
+  });
+
   it.each([1, 2])('replays %i snapshot-aware field deletes as one command', async (count) => {
     class RecordingCheckpointStore extends MemoryUndoRedoStore {
       readonly checkpoints: number[] = [];
@@ -588,8 +1142,10 @@ describe('UndoRedoStackService', () => {
   it.each([
     ['single', 'checkpoint'],
     ['batch', 'checkpoint'],
+    ['bulk', 'checkpoint'],
     ['single', 'dispatch'],
     ['batch', 'dispatch'],
+    ['bulk', 'dispatch'],
   ] as const)(
     'retries a committed %s field redo with its original operation ID after a %s failure',
     async (shape, failure) => {
@@ -618,17 +1174,19 @@ describe('UndoRedoStackService', () => {
         fieldId: `fld${'g'.repeat(16)}`,
         trashId,
       });
-      const redoCommand =
-        shape === 'single'
-          ? first
-          : createUndoRedoCommand('Batch', [
-              first,
-              createUndoRedoCommand('DeleteField', {
-                ...target,
-                fieldId: `fld${'h'.repeat(16)}`,
-                trashId,
-              }),
-            ]);
+      const secondFieldId = `fld${'h'.repeat(16)}`;
+      const redoCommand = {
+        single: first,
+        batch: createUndoRedoCommand('Batch', [
+          first,
+          createUndoRedoCommand('DeleteField', { ...target, fieldId: secondFieldId, trashId }),
+        ]),
+        bulk: createUndoRedoCommand('DeleteFields', {
+          ...target,
+          fieldIds: [first.payload.fieldId, secondFieldId],
+          trashId,
+        }),
+      }[shape];
       (
         await service.appendEntry(toUndoRedoStackAppendContext(context), tableId, {
           undoCommand: createUndoRedoCommand('Batch', []),
@@ -666,6 +1224,40 @@ describe('UndoRedoStackService', () => {
       expect(bus.commands).toHaveLength(2);
       expect(bus.lastContext?.undoRedo?.operationId).toBe(committedOperationId);
       expect((await service.applyRedo(replayContext, tableId))._unsafeUnwrap()).toBeNull();
+    }
+  );
+
+  it.each([true, undefined])(
+    'tells a field redo whether its undo reads the trash entry and for how long (%s)',
+    async (undoReadsTrash) => {
+      const { tableId } = buildRecordIds();
+      const target = { baseId: `bse${'f'.repeat(16)}`, tableId: tableId.toString() };
+      const fieldId = `fld${'g'.repeat(16)}`;
+      const trash = {
+        trashId: 'field-trash',
+        ...(undoReadsTrash ? { undoReadsTrash, undoHoldSeconds: 86700 } : {}),
+      };
+      for (const redoCommand of [
+        createUndoRedoCommand('DeleteField', { ...target, fieldId, ...trash }),
+        createUndoRedoCommand('DeleteFields', { ...target, fieldIds: [fieldId], ...trash }),
+      ]) {
+        const bus = new FakeCommandBus();
+        const service = new UndoRedoStackService(new MemoryUndoRedoStore(), bus);
+        const context = buildContext();
+        (
+          await service.appendEntry(toUndoRedoStackAppendContext(context), tableId, {
+            undoCommand: createUndoRedoCommand('Batch', []),
+            redoCommand,
+          })
+        )._unsafeUnwrap();
+        const replayContext = toUndoRedoStackReplayContext(context);
+        (await service.applyUndo(replayContext, tableId))._unsafeUnwrap();
+        (await service.applyRedo(replayContext, tableId))._unsafeUnwrap();
+
+        const command = bus.lastCommand as DeleteFieldCommand | DeleteFieldsCommand;
+        expect(command.undoReadsTrash).toBe(undoReadsTrash);
+        expect(command.undoHoldSeconds).toBe(undoReadsTrash ? 86700 : undefined);
+      }
     }
   );
 

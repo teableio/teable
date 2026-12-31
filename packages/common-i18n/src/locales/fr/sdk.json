@@ -1183,6 +1183,7 @@
       "deleted": "L'espace a été supprimé",
       "cannotOperate": "Impossible d'opérer sur un espace, veuillez vérifier qu'il y a des membres de l'organisation dans l'espace et qu'ils sont propriétaires",
       "notBelongToOrg": "Cet espace n'appartient pas à l'organisation",
+      "belongsToOtherOrg": "Cet espace appartient à une autre organisation, qui doit d'abord le retirer",
       "invalidSpaceIds": "Les IDs d'espace sont invalides: {{spaceIds}}",
       "freeOwnedSpaceLimitExceeded": "Vous avez atteint le nombre maximal d'espaces gratuits que vous pouvez posséder ({{max}}). Passez un espace existant à une offre supérieure ou supprimez-en un pour créer un nouvel espace gratuit.",
       "freeOwnedSpaceLimitExceededOther": "{{name}} a atteint le nombre maximal d'espaces gratuits qu'il peut posséder ({{max}}).",
@@ -1528,6 +1529,7 @@
       "modelNotSet": "Le modèle IA n'est pas défini",
       "unsupportedFileType": "Type de fichier non pris en charge {{mimetype}}",
       "attachmentDownloadFailed": "Échec du téléchargement de la pièce jointe : {{reason}}",
+      "wordDocumentTooLarge": "Le document Word est trop volumineux une fois décompressé. Divisez-le en fichiers plus petits ou enregistrez-le au format PDF.",
       "unsupportedModelType": "Type de modèle non pris en charge",
       "embeddingModelNotSet": "Le modèle d'incorporation n'est pas défini",
       "validateActionFailed": "Échec de la validation de l'action IA du champ",
@@ -1857,7 +1859,8 @@
     "undoRedo": {
       "inProgress": "Une annulation ou un rétablissement est encore en cours. Veuillez patienter un instant et réessayer.",
       "busy": "L'annulation et le rétablissement sont occupés pour le moment. Veuillez réessayer.",
-      "unsupportedCommandVersion": "Cette opération a été enregistrée par une ancienne version et ne peut plus être annulée ni rétablie."
+      "unsupportedCommandVersion": "Cette opération a été enregistrée par une ancienne version et ne peut plus être annulée ni rétablie.",
+      "fieldTrashValuesMissing": "Les valeurs de ce champ supprimé ne sont plus dans la corbeille ; la suppression ne peut donc pas être annulée."
     },
     "tableQueryOps": {
       "tableTaskConflict": "Cette table a déjà une tâche d'indexation en cours ({{taskId}}). Veuillez attendre qu'elle se termine et réessayer."

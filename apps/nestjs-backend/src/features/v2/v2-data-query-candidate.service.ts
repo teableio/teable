@@ -25,6 +25,7 @@ import {
   type IForeignTableLoaderService,
   type ITableMapper,
   type ITableReadModel,
+  type ITableRecordAggregationQueryRepository,
   type ITableRepository,
   Table,
 } from '@teable/v2-core';
@@ -176,7 +177,8 @@ export class V2DataQueryCandidateService {
     context: IExecutionContext,
     container: DependencyContainer,
     candidate: DataQueryCandidate,
-    sourceInput: unknown
+    sourceInput: unknown,
+    canCountRecords?: (table: Table) => Promise<boolean>
   ): Promise<Result<PreparedFieldPreview, DomainError>> {
     let facts: FieldDeletionPreparation | FieldConversionPreparation | undefined;
     let preparationError: DomainError | undefined;
@@ -184,6 +186,7 @@ export class V2DataQueryCandidateService {
       this.projectReadOnlyCandidate(candidate, context, undefined, {
         container,
         table: fieldPreviewSource(sourceInput),
+        canCountRecords,
         capture: (value) => {
           facts = value;
         },
@@ -240,6 +243,7 @@ export class V2DataQueryCandidateService {
     preview?: {
       container: DependencyContainer;
       table?: Table;
+      canCountRecords?: (table: Table) => Promise<boolean>;
       capture: (facts: FieldDeletionPreparation | FieldConversionPreparation) => void;
       captureFailure: (error: DomainError) => void;
     }
@@ -439,7 +443,11 @@ export class V2DataQueryCandidateService {
     editorAdmission: boolean,
     admittedForeignTableIds: readonly string[] | undefined,
     authorizedForeignIds: Set<string>,
-    preview?: { table?: Table; capture: (facts: FieldConversionPreparation) => void }
+    preview?: {
+      table?: Table;
+      canCountRecords?: (table: Table) => Promise<boolean>;
+      capture: (facts: FieldConversionPreparation) => void;
+    }
   ): Promise<Result<ReadonlyMap<string, ITableReadModel>, DomainError>> {
     return safeTry(
       async function* (this: V2DataQueryCandidateService) {
@@ -487,7 +495,14 @@ export class V2DataQueryCandidateService {
           .resolve<FieldConversionPreparationService>(
             v2CoreTokens.fieldConversionPreparationService
           )
-          .prepare(context, input, { table });
+          .prepare(context, input, {
+            table,
+            aggregationRepository: (await preview?.canCountRecords?.(table))
+              ? container.resolve<ITableRecordAggregationQueryRepository>(
+                  v2CoreTokens.tableRecordQueryRepository
+                )
+              : undefined,
+          });
         preview?.capture(preparation);
         const tables = yield* await this.applyConversionSideEffects(
           context,

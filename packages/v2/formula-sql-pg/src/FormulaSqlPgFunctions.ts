@@ -787,11 +787,10 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
     if (!value) return makeExpr('NULL', 'number', false);
     const numeric = this.coerceToNumber(value, 'odd');
     const valueSql = this.withValueAlias(numeric.valueSql, (ref) => {
-      const rounded = this.budget.sql`FLOOR(${ref})`;
-      const roundedNumeric = this.budget.sql`(${rounded})::numeric`;
+      // Round the magnitude up first. Each pair (2k, 2k + 1) maps to 2k + 1.
       return this.budget.sql`(CASE
-        WHEN MOD(${roundedNumeric}, 2::numeric) <> 0 THEN ${rounded}
-        ELSE (${rounded} + 1)
+        WHEN ${ref} = 0 THEN 1::double precision
+        ELSE SIGN(${ref}) * (2 * FLOOR(CEIL(ABS(${ref})) / 2) + 1)
       END)`;
     });
     return makeExpr(
@@ -1238,12 +1237,15 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
       buildErrorLiteral('TYPE', 'cannot_cast_to_text', this.budget),
       this.budget
     );
+    // PostgreSQL can fold literal patterns. The budgeted path binds the validated
+    // pattern once in _rx so all size probes and the replacement see the same NULL.
+    const patternSql = this.budget
+      .sql`${this.typeValidation.schemaSql}.teable_valid_regex(${regex.valueSql})`;
     const maxBytes = this.translator.maxIntermediateTextBytes;
     const valueSql =
       maxBytes === undefined
-        ? this.budget
-            .sql`REGEXP_REPLACE(${text.valueSql}, ${regex.valueSql}, ${repl.valueSql}, 'g')`
-        : this.budgetedRegexpReplace(text.valueSql, regex.valueSql, repl.valueSql, maxBytes);
+        ? this.budget.sql`REGEXP_REPLACE(${text.valueSql}, ${patternSql}, ${repl.valueSql}, 'g')`
+        : this.budgetedRegexpReplace(text.valueSql, patternSql, repl.valueSql, maxBytes);
     return makeExpr(
       guardValueSql(valueSql, errorCondition, this.budget),
       'string',
@@ -2956,18 +2958,12 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
     }
     const textValue = this.coerceToString(value);
     const textSql = this.budget.sql`${textValue.valueSql}::text`;
-    const trimmedTextSql = this.budget.sql`BTRIM(${textSql})`;
     const validTimestamptz = this.typeValidation.isValidForType(
       textSql,
       'timestamptz',
       this.budget
     );
     const validTimestamp = this.typeValidation.isValidForType(textSql, 'timestamp', this.budget);
-    const hasClockTime = this.budget.sql`(${trimmedTextSql} ~ '[ T][0-9]{1,2}:[0-9]{2}')`;
-    const hasExplicitTimeZone = this.budget
-      .sql`(${trimmedTextSql} ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')`;
-    const shouldInterpretAsLocal = this.budget
-      .sql`(${hasClockTime} AND NOT ${hasExplicitTimeZone})`;
     const customFormatValueSql =
       formatExprSql != null
         ? this.buildDatetimeParseWithFormatSql(textSql, formatExprSql, textValue.valueSql)
@@ -2987,7 +2983,7 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
       : textValue.valueSql;
     caseBranches.push(
       this.budget
-        .sql`WHEN ${validTimestamp} AND ${shouldInterpretAsLocal} THEN ${this.interpretTimestampInFormulaTimeZone(textSql)}`,
+        .sql`WHEN ${validTimestamp} AND ${this.isLocalDatetimeText(textSql)} THEN ${this.interpretTimestampInFormulaTimeZone(textSql)}`,
       this.budget.sql`WHEN ${validTimestamptz} THEN (${timestamptzInputSql})::timestamptz`,
       this.budget
         .sql`WHEN ${validTimestamp} THEN ${this.interpretTimestampInFormulaTimeZone(textSql)}`,

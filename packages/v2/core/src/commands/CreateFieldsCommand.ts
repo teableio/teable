@@ -42,6 +42,8 @@ const restoreViewColumnMetaEntrySchema: z.ZodType<ViewColumnMetaEntry> = z.loose
 //   for matching live views while keeping defaults for newly added views and ignoring
 //   deleted views.
 // - `linkStorageMode` (trash restore): keeps the storage a deleted link had.
+// - `undoEntry` (trash restore): `returned` leaves it to the caller to record it, once the values
+//   are back too. When that fails the fields are taken back, and there is nothing to undo.
 const createFieldsOptionsSchema = z.object({
   columnMeta: z
     .record(z.string(), z.record(z.string(), z.object({ order: z.number().finite() }).strict()))
@@ -50,6 +52,7 @@ const createFieldsOptionsSchema = z.object({
     .record(z.string(), z.record(z.string(), restoreViewColumnMetaEntrySchema))
     .optional(),
   linkStorageMode: z.enum(['derive', 'trustedRehydrate']).optional(),
+  undoEntry: z.enum(['recorded', 'returned']).optional(),
 });
 
 const dedupeForeignTableReferences = (
@@ -102,7 +105,8 @@ export class CreateFieldsCommand extends TableUpdateCommand {
     readonly restoreColumnMeta:
       | Readonly<Record<string, Readonly<Record<string, ViewColumnMetaEntry>>>>
       | undefined,
-    readonly linkStorageMode: LinkStorageMode
+    readonly linkStorageMode: LinkStorageMode,
+    readonly returnsUndoEntry: boolean
   ) {
     super(baseId, tableId);
   }
@@ -184,7 +188,8 @@ export class CreateFieldsCommand extends TableUpdateCommand {
             [...parsed.data.fields],
             parsedOptions.data.columnMeta,
             parsedOptions.data.restoreColumnMeta,
-            parsedOptions.data.linkStorageMode ?? 'derive'
+            parsedOptions.data.linkStorageMode ?? 'derive',
+            parsedOptions.data.undoEntry === 'returned'
           )
       )
     );

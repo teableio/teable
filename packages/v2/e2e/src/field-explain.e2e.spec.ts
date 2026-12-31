@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { explainOkResponseSchema } from '@teable/v2-contract-http';
+import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { getSharedTestContext, type SharedTestContext } from './shared/globalTestContext';
@@ -80,6 +81,50 @@ describe('v2 field explain endpoints (e2e)', () => {
   afterAll(async () => {
     if (tableId) {
       await ctx.deleteTable(tableId);
+    }
+  });
+
+  it('T16749: explains the same free column that createField uses', async () => {
+    const table = await ctx.createTable({
+      baseId: ctx.baseId,
+      name: 'Explain occupied columns',
+      fields: [{ type: 'singleLineText', name: 'Title', isPrimary: true }],
+    });
+    try {
+      const ref = sql.id(ctx.baseId, table.id);
+      await sql`ALTER TABLE ${ref} ADD COLUMN legacy text`.execute(ctx.testContainer.db);
+      const id = 'fldExplainT16749000';
+      const input = {
+        baseId: ctx.baseId,
+        tableId: table.id,
+        field: { id, type: 'singleLineText', name: 'Notes', dbFieldName: 'legacy' },
+      } as const;
+      const result = await postExplain('/tables/explainCreateField', {
+        ...input,
+        analyze: false,
+        includeSql: true,
+        includeGraph: false,
+        includeLocks: false,
+      });
+      expect(result.sqlExplains.some((step) => /add column.*"legacy_2"/i.test(step.sql))).toBe(
+        true
+      );
+      const metadata = await ctx.testContainer.metaDb
+        .selectFrom('field')
+        .select('id')
+        .where('table_id', '=', table.id)
+        .where('id', '=', id)
+        .executeTakeFirst();
+      expect(metadata).toBeUndefined();
+      const columns = await sql`
+        SELECT column_name FROM information_schema.columns
+        WHERE table_schema = ${ctx.baseId} AND table_name = ${table.id} AND column_name = 'legacy_2'
+      `.execute(ctx.testContainer.dataDb);
+      expect(columns.rows).toEqual([]);
+      const updated = await ctx.createField(input);
+      expect(updated.fields.find((field) => field.id === id)?.dbFieldName).toBe('legacy_2');
+    } finally {
+      await ctx.deleteTable(table.id, { mode: 'permanent' });
     }
   });
 

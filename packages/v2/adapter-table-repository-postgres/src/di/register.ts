@@ -161,7 +161,7 @@ export async function createTypeValidationStrategy<DB>(
 ): Promise<IPgTypeValidationStrategy> {
   const hasPgInputValid = await hasPgInputIsValid(db);
   if (hasPgInputValid) {
-    return new Pg16TypeValidationStrategy();
+    return new Pg16TypeValidationStrategy(dataSchema);
   }
   return new PgLegacyTypeValidationStrategy(dataSchema);
 }

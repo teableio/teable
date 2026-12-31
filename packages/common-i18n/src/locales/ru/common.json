@@ -34,6 +34,7 @@
     "affectedFields": "Affected fields:",
     "affectedViews": "Affected views:",
     "affectedCells": "Affected cells:",
+    "clearedCells": "Ячейки, которые будут очищены:",
     "affectedLinkChanges": "Related link changes:",
     "labels": {
       "tables": "Tables",
@@ -835,6 +836,7 @@
       "bannedEmailDomains": "Запрещённые почтовые домены",
       "bannedEmailDomainsDescription": "Адреса электронной почты этих доменов не могут зарегистрироваться, и связанные с ними письма-приглашения не будут отправляться. Введите домен и нажмите Enter, чтобы добавить его.",
       "bannedEmailDomainsInvalid": "Введите корректный домен, например example.com",
+      "bannedEmailDomainsDuplicate": "Уже в списке",
       "allowSpaceInvitation": "Разрешить приглашения в пространство",
       "allowSpaceInvitationDescription": "Отключение этой опции запретит пользователям, кроме администраторов, приглашать других в пространство. При включении новые пользователи, приглашённые по электронной почте, могут завершить регистрацию, нажав на ссылку-приглашение в письме, но общие ссылки-приглашения не будут работать.",
       "allowSpaceCreation": "Разрешить всем создавать новые пространства",

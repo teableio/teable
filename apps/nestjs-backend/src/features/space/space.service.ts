@@ -53,6 +53,7 @@ import { getPublicFullStorageUrl } from '../attachments/plugins/utils';
 import { PermissionService } from '../auth/permission.service';
 import { BaseService } from '../base/base.service';
 import { BaseNodeResourceHandlerRegistry } from '../base-node/resource/base-node-resource-handler.registry';
+import { collaboratorHeldBy } from '../collaborator/collaborator-principals';
 import { CollaboratorService } from '../collaborator/collaborator.service';
 import { InvitationService } from '../invitation/invitation.service';
 import { queueClearCacheKeys } from '../model/helper';
@@ -210,7 +211,7 @@ export class SpaceService {
         roleName: true,
       },
       where: {
-        principalId: { in: [userId, ...(departmentIds || [])] },
+        ...collaboratorHeldBy(userId, departmentIds),
         resourceType: CollaboratorType.Space,
       },
     });

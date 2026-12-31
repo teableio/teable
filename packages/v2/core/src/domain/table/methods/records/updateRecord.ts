@@ -35,6 +35,12 @@ export type UpdateRecordTraceHook = <T>(
 
 export interface UpdateRecordOptions {
   readonly typecast?: boolean;
+  /**
+   * The values come from the storage of this very field and go back as they were: today's rules
+   * (options, maximum, text without blanks at its ends) are not applied to them. Links go through
+   * `createStoredLinkFilter` first. Never for values from outside.
+   */
+  readonly stored?: boolean;
   readonly trace?: UpdateRecordTraceHook;
   readonly recordIndex?: number;
   readonly buildContext?: UpdateRecordBuildContext;
@@ -88,7 +94,7 @@ export function updateRecord(
   options?: UpdateRecordOptions
 ): Result<RecordUpdateResult, DomainError> {
   const table = this; // NOSONAR typescript:S7740 -- generator functions cannot be arrow functions, so `this` must be captured
-  const { typecast = false, trace } = options ?? {};
+  const { typecast = false, stored = false, trace } = options ?? {};
   const recordIndex = options?.recordIndex;
   const buildContext = options?.buildContext;
   const runTrace = <T>(
@@ -152,6 +158,10 @@ export function updateRecord(
             const field = buildContext.editableFieldById.get(fieldIdStr);
             if (!field) continue;
             if (providedValue === undefined) continue;
+            if (stored) {
+              builder.setValidated(field, providedValue, { stored });
+              continue;
+            }
             builder.setWithSchema(
               field,
               providedValue,
@@ -166,7 +176,8 @@ export function updateRecord(
           if (!resolvedFieldValues.has(fieldIdStr)) continue;
           const providedValue = resolvedFieldValues.get(fieldIdStr);
           if (providedValue === undefined) continue;
-          builder.set(field, providedValue);
+          if (stored) builder.setValidated(field, providedValue, { stored });
+          else builder.set(field, providedValue);
         }
         return ok(undefined);
       },

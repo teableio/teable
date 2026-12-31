@@ -133,11 +133,30 @@ export class FieldToSpecVisitor extends AbstractFieldVisitor<ICellValueSpec> {
     const raw = String(value);
     const isPercent =
       field.formatting().type() === NumberFormattingType.Percent || raw.includes('%');
-    const numberReg = /[^\d.+-]/g;
-    const symbolReg = /([+\-.])+/g;
-    const parsed = Number.parseFloat(raw.replace(numberReg, '').replace(symbolReg, '$1'));
+    // Exclude currency labels such as EUR before deciding whether E is an exponent.
+    let token = raw;
+    if (/e/i.test(raw)) {
+      token = raw.trim();
+      const symbol = field.formatting().symbol();
+      if (symbol && token.startsWith(symbol, /^[+-]/.test(token) ? 1 : 0)) {
+        token = token.replace(symbol, '');
+      } else if (symbol && token.endsWith(' ' + symbol)) {
+        token = token.slice(0, -symbol.length).trimEnd();
+      }
+      token = token
+        .replace(/^([+-]?)(?:\p{Sc}|[a-z]{3})\s*/iu, '$1')
+        .replace(/(?:%|\p{Sc}|(?<![a-z-])[a-z]{3})$/iu, '')
+        .trim();
+      if (/^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d*)?e[+-]?\d+$/i.test(token)) {
+        token = token.replaceAll(',', '');
+      }
+    }
+    // A separated E starts an exponent candidate only when followed by a signed or unsigned digit.
+    const parsed = /[\d.]e+(?![a-z]|-[a-z])|[\d.]\s+e+\s*[+-]?\d|^[+-]?e[+-]?\d/i.test(token)
+      ? Number(token)
+      : Number.parseFloat(raw.replace(/[^\d.+-]/g, '').replace(/([+\-.])+/g, '$1'));
 
-    if (Number.isNaN(parsed)) {
+    if (!Number.isFinite(parsed)) {
       return Number.NaN;
     }
     return isPercent ? parsed / 100 : parsed;

@@ -35,6 +35,8 @@ export type UpdateRecordsStreamTraceHook = <T>(
 
 export interface UpdateRecordsStreamOptions {
   readonly typecast?: boolean;
+  /** See {@link UpdateRecordOptions.stored}. */
+  readonly stored?: boolean;
   readonly batchSize?: number;
   readonly maxBatchSize?: number;
   readonly trace?: UpdateRecordsStreamTraceHook;
@@ -59,7 +61,7 @@ export function* updateRecordsStream(
   updates: Iterable<UpdateRecordItem>,
   options?: UpdateRecordsStreamOptions
 ): Generator<Result<ReadonlyArray<RecordUpdateResult>, DomainError>> {
-  const { typecast = false, trace, traceRecord } = options ?? {};
+  const { typecast = false, stored = false, trace, traceRecord } = options ?? {};
   const buildContext = options?.buildContext ?? createUpdateRecordBuildContext(this);
   const batchSize = calculateBatchSize(this.getFields().length, {
     userBatchSize: options?.batchSize,
@@ -86,6 +88,7 @@ export function* updateRecordsStream(
       () =>
         updateRecord.call(this, recordId, fieldValues, {
           typecast,
+          stored,
           trace: traceRecord,
           recordIndex,
           buildContext,

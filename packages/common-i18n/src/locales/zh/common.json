@@ -34,6 +34,7 @@
     "affectedFields": "受影响字段数：",
     "affectedViews": "受影响视图数：",
     "affectedCells": "受影响单元格数：",
+    "clearedCells": "将清空的单元格数：",
     "affectedLinkChanges": "关联变更数：",
     "labels": {
       "tables": "数据表",
@@ -826,6 +827,7 @@
       "bannedEmailDomains": "禁止注册的邮箱域名",
       "bannedEmailDomainsDescription": "这些域名的邮箱将无法注册，与其相关的邀请邮件也不会发送。输入域名后按回车添加。",
       "bannedEmailDomainsInvalid": "请输入有效的域名，例如 example.com",
+      "bannedEmailDomainsDuplicate": "已在列表中",
       "allowSpaceInvitation": "允许发送空间邀请",
       "allowSpaceInvitationDescription": "关闭后，只有系统管理员可以邀请他人加入空间。开启后，通过邮箱邀请的新用户可以点击邮件内邀请链接完成注册，但通过创建邀请链接的方式无效。",
       "allowSpaceCreation": "允许所有人创建新的空间",

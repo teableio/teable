@@ -51,6 +51,25 @@ describe('recordTrashOrdering on PGlite', () => {
     await db.destroy();
   });
 
+  it('admits the entries of the trash for a reset, not the rows kept beside them', async () => {
+    const tableId = 'tbl_reset_targets';
+    for (const type of ['field', 'view', 'deleteLinkRecovery', 'fieldUndoValues']) {
+      await sql`
+        INSERT INTO table_trash (id, table_id, resource_type, snapshot)
+        VALUES (${`opr_${type}`}, ${tableId}, ${type}, '{}')
+      `.execute(db);
+    }
+
+    await admitTrashAction(db, { tableId, id: 'rst_targets', kind: 'reset', actorId: 'usr_1' });
+
+    const { rows } = await sql<{ id: string }>`
+      SELECT deletion_id AS id FROM record_trash_receipt
+      WHERE table_id = ${tableId} AND action_id = 'rst_targets' AND outcome = 'resetTarget'
+      ORDER BY deletion_id
+    `.execute(db);
+    expect(rows.map((row) => row.id)).toEqual(['opr_field', 'opr_view']);
+  });
+
   it('marks conflict domain errors as failed immediately so later actions do not deadlock', async () => {
     const tableId = 'tbl_conflict_error';
     const conflict = domainError.conflict({

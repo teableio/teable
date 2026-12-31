@@ -8,6 +8,7 @@ import {
 import type { IV2PostgresStateAdapterConfig } from '@teable/v2-adapter-repository-postgres';
 import { registerV2PostgresStateAdapter } from '@teable/v2-adapter-repository-postgres';
 import {
+  installRegexpValidation,
   registerV2TableRepositoryPostgresAdapter,
   v2RecordRepositoryPostgresTokens,
   FormulaSourceBudgetCommandBusMiddleware,
@@ -132,6 +133,8 @@ export const registerV2BrowserPgliteDependencies = async (
         }
       : {}),
   });
+
+  if (ensureSchema) await installRegexpValidation(dataDb);
 
   registerV2TableRepositoryPostgresAdapter(c, {
     db: dataDb,

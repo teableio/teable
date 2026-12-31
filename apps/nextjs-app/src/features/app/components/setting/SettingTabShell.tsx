@@ -25,6 +25,7 @@ type SettingTabShellProps = {
    * own title instead.
    */
   grouped?: boolean;
+  paned?: boolean;
   children: ReactNode;
   footer?: ReactNode;
   className?: string;
@@ -63,6 +64,7 @@ export const SettingTabShell = ({
   leading,
   mobileNavigation = true,
   grouped = true,
+  paned = false,
   children,
   footer,
   className,
@@ -108,7 +110,12 @@ export const SettingTabShell = ({
       )}
       {/* On a phone everything below the title scrolls; from `sm` up the header stays put and
           the content alone scrolls. */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto sm:overflow-y-visible">
+      <div
+        className={cn(
+          'flex min-h-0 flex-1 flex-col',
+          !paned && 'overflow-y-auto sm:overflow-y-visible'
+        )}
+      >
         {actions && (
           <div
             className={cn(
@@ -123,14 +130,18 @@ export const SettingTabShell = ({
             the scroller's padding, where rows would show above it. */}
         <div
           className={cn(
-            'teable-setting-tab-shell__content mt-4 flex flex-1 flex-col sm:min-h-0 sm:overflow-y-auto',
+            'teable-setting-tab-shell__content mt-4 flex flex-1 flex-col',
+            paned ? 'min-h-0' : 'sm:min-h-0 sm:overflow-y-auto',
             !group && 'sm:mt-0'
           )}
         >
           <div
             className={cn(
               settingColumnClassName,
-              'flex-1 shrink-0 pb-[calc(2.5rem+env(safe-area-inset-bottom))]'
+              'flex-1',
+              paned
+                ? 'flex min-h-0 flex-col'
+                : 'shrink-0 pb-[calc(2.5rem+env(safe-area-inset-bottom))]'
             )}
           >
             {description && (

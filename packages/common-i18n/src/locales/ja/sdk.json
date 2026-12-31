@@ -1175,6 +1175,7 @@
       "deleted": "スペースが削除されました",
       "cannotOperate": "スペースで操作できません、スペースに組織メンバーがいて所有者であることを確認してください",
       "notBelongToOrg": "このスペースは組織に属していません",
+      "belongsToOtherOrg": "このスペースは別の組織に属しています。先にその組織から削除してもらう必要があります",
       "invalidSpaceIds": "スペースIDが無効です: {{spaceIds}}",
       "freeOwnedSpaceLimitExceeded": "所有できる無料スペースの上限（{{max}} 個）に達しています。新しい無料スペースを作成するには、既存のスペースをアップグレードするか、いずれかを削除してください。",
       "freeOwnedSpaceLimitExceededOther": "{{name}} さんは、所有できる無料スペースの上限（{{max}} 個）に達しています。",
@@ -1520,6 +1521,7 @@
       "modelNotSet": "AIモデルが設定されていません",
       "unsupportedFileType": "サポートされていないファイルタイプ {{mimetype}}",
       "attachmentDownloadFailed": "添付ファイルのダウンロードに失敗しました：{{reason}}",
+      "wordDocumentTooLarge": "Word 文書は展開後のサイズが大きすぎて読み取れません。小さいファイルに分割するか、PDF として保存してください。",
       "unsupportedModelType": "サポートされていないモデルタイプ",
       "embeddingModelNotSet": "埋め込みモデルが設定されていません",
       "validateActionFailed": "フィールドAIアクションの検証に失敗しました",
@@ -1849,7 +1851,8 @@
     "undoRedo": {
       "inProgress": "元に戻す／やり直しの処理がまだ実行中です。しばらく待ってから、もう一度お試しください。",
       "busy": "元に戻す／やり直しは現在処理中のため実行できません。もう一度お試しください。",
-      "unsupportedCommandVersion": "この操作は旧バージョンで記録されたため、元に戻す／やり直しはできなくなりました。"
+      "unsupportedCommandVersion": "この操作は旧バージョンで記録されたため、元に戻す／やり直しはできなくなりました。",
+      "fieldTrashValuesMissing": "削除したフィールドの値がゴミ箱に残っていないため、この削除は元に戻せません。"
     },
     "tableQueryOps": {
       "tableTaskConflict": "このテーブルでは既にインデックスタスク（{{taskId}}）が実行中です。完了するまで待ってから、もう一度お試しください。"

@@ -31,6 +31,7 @@ import type { IExecutionContext, IUnitOfWorkTransaction } from '../ports/Executi
 import { startOperationAttribution } from '../ports/ExecutionContext';
 import type { FieldDeleteSnapshotSinkInput } from '../ports/FieldDeleteSnapshotSink';
 import { FieldOperationKind } from '../ports/FieldOperationPlugin';
+import type { IFieldTrashRepository } from '../ports/FieldTrashRepository';
 import { DefaultTableMapper } from '../ports/mappers/defaults/DefaultTableMapper';
 import type { IFindOptions } from '../ports/RepositoryQuery';
 import type { ITableRepository } from '../ports/TableRepository';
@@ -82,8 +83,11 @@ class RecordingTableSchemaCoordination implements ITableSchemaCoordination {
 }
 
 class FakeFieldDeleteSnapshotSink {
+  newTrashId?: string;
   calls: FieldDeleteSnapshotSinkInput[] = [];
   completions = 0;
+  /** What each completion was told the undos of earlier deletes need. */
+  earlierUndoHolds: Array<number | undefined> = [];
   completedReplayId?: string;
 
   async hasCompletedReplay(context: IExecutionContext) {
@@ -94,8 +98,10 @@ class FakeFieldDeleteSnapshotSink {
   async prepare(_: IExecutionContext, input: FieldDeleteSnapshotSinkInput) {
     this.calls.push(input);
     return ok({
-      complete: () => {
+      trashId: input.trashId ?? this.newTrashId,
+      complete: (_context: IExecutionContext, earlierUndoHoldSeconds?: number) => {
         this.completions += 1;
+        this.earlierUndoHolds.push(earlierUndoHoldSeconds);
         return Promise.resolve(ok(undefined));
       },
     });
@@ -441,6 +447,122 @@ describe('DeleteFieldHandler', () => {
     expect(fieldDeleteSnapshotSink.completions).toBe(1);
   });
 
+  describe('with a sink that stores the values', () => {
+    const deleteWithSink = async (trashId: string | undefined, { inWindow = true } = {}) => {
+      const { table, baseId, tableId, secondaryFieldId } = buildTable();
+      const tableRepository = new FakeTableRepository();
+      tableRepository.tables.push(table);
+      const schemaRepository = new FakeTableSchemaRepository();
+      const fieldUndoRedoSnapshotService = new FakeFieldUndoRedoSnapshotService();
+      const schemaUpdatesBeforeCompletion: number[] = [];
+      const sinkInputs: FieldDeleteSnapshotSinkInput[] = [];
+      const fieldDeleteSnapshotSink = {
+        storesRecordValues: true,
+        prepare: async (_context: IExecutionContext, input: FieldDeleteSnapshotSinkInput) => {
+          sinkInputs.push(input);
+          return ok({
+            trashId,
+            undoHoldSeconds: 86700,
+            complete: async () => {
+              schemaUpdatesBeforeCompletion.push(schemaRepository.updated.length);
+              return ok(undefined);
+            },
+          });
+        },
+      };
+      const handler = new DeleteFieldHandler(
+        tableRepository,
+        new TableUpdateFlow(
+          tableRepository,
+          schemaRepository,
+          new FakeEventBus(),
+          new FakeUnitOfWork()
+        ),
+        new FakeFieldDeletionSideEffectService() as unknown as FieldDeletionSideEffectService,
+        new FieldDeletionPreparationService(
+          tableRepository,
+          new FakeForeignTableLoaderService() as unknown as ForeignTableLoaderService,
+          { prepare: FieldDeletionSideEffectService.prepare },
+          new DefaultTableMapper()
+        ),
+        createFieldOperationPluginRunner(),
+        noopUndoRedoService,
+        fieldUndoRedoSnapshotService as unknown as FieldUndoRedoSnapshotService,
+        fieldDeleteSnapshotSink
+      );
+      const command = DeleteFieldCommand.create({
+        baseId: baseId.toString(),
+        tableId: tableId.toString(),
+        fieldId: secondaryFieldId.toString(),
+      })._unsafeUnwrap();
+      return {
+        tableId,
+        result: await handler.handle(
+          { ...createContext(), ...(inWindow ? { windowId: 'window-1' } : {}) },
+          command
+        ),
+        includeRecords: fieldUndoRedoSnapshotService.captured.map((call) => call.includeRecords),
+        sinkInputs,
+        schemaUpdatesBeforeCompletion,
+        schemaRepository,
+      };
+    };
+
+    it('copies the values before the column is dropped', async () => {
+      const trashId = 'trsValuesInTrash01';
+      const deleted = await deleteWithSink(trashId);
+
+      expect(deleted.includeRecords).toEqual([false]);
+      expect(deleted.sinkInputs).toEqual([
+        expect.objectContaining({ copyRecordValues: true, undoReadsTrash: true }),
+      ]);
+      // The copy reads the column, so it runs before the schema update drops it.
+      expect(deleted.schemaUpdatesBeforeCompletion).toEqual([0]);
+      expect(deleted.schemaRepository.updated).toHaveLength(1);
+      // The restore reads the row and leaves it to the last leaf: a retry of the restore can
+      // still read the values.
+      const [restore, consume, ...rest] = flattenUndoRedoCommands(
+        deleted.result._unsafeUnwrap().undoCommand
+      );
+      expect(restore).toMatchObject({
+        type: 'ApplyFieldSnapshots',
+        payload: {
+          recordValuesTrashId: trashId,
+          valueFieldIds: [expect.any(String)],
+          snapshots: [expect.not.objectContaining({ records: expect.anything() })],
+        },
+      });
+      expect(consume).toMatchObject({
+        type: 'ConsumeFieldTrash',
+        payload: { tableId: deleted.tableId.toString(), trashId },
+      });
+      expect(rest).toEqual([]);
+      // A redo can run under other settings; it tells the sink what this undo still reads and
+      // how long the row is held for it.
+      expect(deleted.result._unsafeUnwrap().redoCommand).toMatchObject({
+        type: 'DeleteField',
+        payload: { trashId, undoReadsTrash: true, undoHoldSeconds: 86700 },
+      });
+    });
+
+    it('holds the row for no undo when the delete records none', async () => {
+      const deleted = await deleteWithSink('trsValuesInTrash02', { inWindow: false });
+
+      expect(deleted.result.isOk()).toBe(true);
+      expect(deleted.sinkInputs).toEqual([
+        expect.objectContaining({ copyRecordValues: true, undoReadsTrash: false }),
+      ]);
+    });
+
+    it('deletes nothing when the sink does not name the trash row', async () => {
+      const deleted = await deleteWithSink(undefined);
+
+      expect(deleted.result._unsafeUnwrapErr().tags).toContain('invariant');
+      expect(deleted.schemaUpdatesBeforeCompletion).toEqual([]);
+      expect(deleted.schemaRepository.updated).toEqual([]);
+    });
+  });
+
   it('deletes both sides of a self many-many link without restoring the direct field', async () => {
     const { table, baseId, tableId, directFieldId, symmetricFieldId } = buildSelfLinkedTable();
     const tableRepository = new FakeTableRepository();
@@ -486,6 +608,122 @@ describe('DeleteFieldHandler', () => {
     expect(result.table.getFields().map((field) => field.id().toString())).toEqual(
       persisted.getFields().map((field) => field.id().toString())
     );
+  });
+
+  describe('of fields the trash says are back', () => {
+    const deleteLink = async ({
+      undoRedo,
+      replayTrashId,
+      noted = ok(undefined),
+    }: {
+      undoRedo?: IExecutionContext['undoRedo'];
+      replayTrashId?: string;
+      noted?: Result<number | undefined, DomainError>;
+    } = {}) => {
+      const fixture = buildSelfLinkedTable();
+      const tableRepository = new FakeTableRepository();
+      tableRepository.tables.push(fixture.table);
+      const schemaRepository = new FakeTableSchemaRepository();
+      const tableUpdateFlow = new TableUpdateFlow(
+        tableRepository,
+        schemaRepository,
+        new FakeEventBus(),
+        new FakeUnitOfWork()
+      );
+      const sideEffectService = new FieldDeletionSideEffectService(tableUpdateFlow);
+      const notes: unknown[] = [];
+      const trash: Pick<IFieldTrashRepository, 'noteDeletedFields'> = {
+        noteDeletedFields: async (context, fields, trashId) => {
+          notes.push({
+            fields: fields.map(({ tableId, fieldId }) => [tableId, fieldId]),
+            trashId,
+            inTransaction: context.transaction !== undefined,
+            updatesBefore: schemaRepository.updated.length,
+          });
+          return noted;
+        },
+      };
+      const sink = new FakeFieldDeleteSnapshotSink();
+      sink.newTrashId = 'new-entry';
+      const handler = new DeleteFieldHandler(
+        tableRepository,
+        tableUpdateFlow,
+        sideEffectService,
+        new FieldDeletionPreparationService(
+          tableRepository,
+          new FakeForeignTableLoaderService([
+            fixture.table,
+          ]) as unknown as ForeignTableLoaderService,
+          sideEffectService,
+          new DefaultTableMapper()
+        ),
+        createFieldOperationPluginRunner(),
+        noopUndoRedoService,
+        new FakeFieldUndoRedoSnapshotService() as unknown as FieldUndoRedoSnapshotService,
+        sink,
+        undefined,
+        trash as IFieldTrashRepository
+      );
+      const result = await handler.handle(
+        { ...createContext(), ...(undoRedo ? { undoRedo } : {}) },
+        DeleteFieldCommand.create(
+          {
+            baseId: fixture.baseId.toString(),
+            tableId: fixture.tableId.toString(),
+            fieldId: fixture.directFieldId.toString(),
+          },
+          { replayTrashId }
+        )._unsafeUnwrap()
+      );
+      return { fixture, notes, result, schemaRepository, sink };
+    };
+
+    it.each([
+      ['a delete', {}, 'new-entry'],
+      [
+        'its redo',
+        { undoRedo: { mode: 'redo', operationId: 'redo-1' }, replayTrashId: 'field-trash' },
+        'field-trash',
+      ],
+      [
+        'the undo of a restore, which puts nothing there',
+        { undoRedo: { mode: 'undo' } },
+        undefined,
+      ],
+    ] as const)(
+      'notes there where both halves of a link are now, before the columns are dropped (%s)',
+      async (_what, input, trashId) => {
+        const { fixture, notes, result } = await deleteLink(input);
+
+        expect(result.isOk()).toBe(true);
+        expect(notes).toEqual([
+          {
+            fields: [fixture.directFieldId, fixture.symmetricFieldId].map((fieldId) => [
+              fixture.tableId.toString(),
+              fieldId.toString(),
+            ]),
+            trashId,
+            inTransaction: true,
+            updatesBefore: 0,
+          },
+        ]);
+      }
+    );
+
+    it('has its row kept for as long as the undo of an earlier delete reads it', async () => {
+      const { sink } = await deleteLink({ noted: ok(86700) });
+
+      expect(sink.earlierUndoHolds).toEqual([86700]);
+    });
+
+    it('deletes nothing when that cannot be noted', async () => {
+      const { result, schemaRepository } = await deleteLink({
+        noted: err(domainError.unexpected({ message: 'trash write failed' })),
+      });
+
+      expect(result._unsafeUnwrapErr().message).toBe('trash write failed');
+      expect(schemaRepository.updated).toHaveLength(0);
+    });
   });
 
   it('holds an exclusive lease through field deletion', async () => {
@@ -774,7 +1012,122 @@ describe('DeleteFieldHandler', () => {
     expect(sink.completions).toBe(0);
   });
 
-  it('captures related undo snapshots from explicit field deletion reactions', async () => {
+  describe('a redo of a delete whose undo reads the trash row', () => {
+    const redoDelete = async ({
+      undoReadsTrash = true,
+      refreshInverse,
+    }: {
+      undoReadsTrash?: boolean;
+      refreshInverse?: DeleteFieldCommand['refreshInverse'];
+    } = {}) => {
+      const { table, baseId, tableId, secondaryFieldId } = buildTable();
+      const tableRepository = new FakeTableRepository();
+      tableRepository.tables.push(table);
+      const schemaRepository = new FakeTableSchemaRepository();
+      const sink = new FakeFieldDeleteSnapshotSink();
+      const handler = new DeleteFieldHandler(
+        tableRepository,
+        new TableUpdateFlow(
+          tableRepository,
+          schemaRepository,
+          new FakeEventBus(),
+          new FakeUnitOfWork()
+        ),
+        new FakeFieldDeletionSideEffectService() as unknown as FieldDeletionSideEffectService,
+        new FieldDeletionPreparationService(
+          tableRepository,
+          new FakeForeignTableLoaderService() as unknown as ForeignTableLoaderService,
+          { prepare: FieldDeletionSideEffectService.prepare },
+          new DefaultTableMapper()
+        ),
+        createFieldOperationPluginRunner(),
+        noopUndoRedoService,
+        new FakeFieldUndoRedoSnapshotService() as unknown as FieldUndoRedoSnapshotService,
+        sink
+      );
+      const recorded: Array<{ undo: UndoRedoCommandData; schemaUpdates: number }> = [];
+      const command = DeleteFieldCommand.create(
+        {
+          baseId: baseId.toString(),
+          tableId: tableId.toString(),
+          fieldId: secondaryFieldId.toString(),
+        },
+        {
+          replayTrashId: 'field-trash',
+          undoReadsTrash,
+          undoHoldSeconds: 86700,
+          refreshInverse:
+            refreshInverse ??
+            (async (_preparation, undo) => {
+              if (undo) recorded.push({ undo, schemaUpdates: schemaRepository.updated.length });
+              return ok(undefined);
+            }),
+        }
+      )._unsafeUnwrap();
+      const result = await handler.handle(
+        { ...createContext(), undoRedo: { mode: 'redo', operationId: 'redo-operation' } },
+        command
+      );
+      const scope = { baseId: baseId.toString(), tableId: tableId.toString() };
+      return { scope, fieldId: secondaryFieldId, result, recorded, schemaRepository, sink };
+    };
+
+    it('passes the hold it carries to the sink', async () => {
+      const { result, sink } = await redoDelete();
+
+      expect(result.isOk()).toBe(true);
+      expect(sink.calls).toEqual([
+        expect.objectContaining({
+          trashId: 'field-trash',
+          undoReadsTrash: true,
+          undoHoldSeconds: 86700,
+        }),
+      ]);
+    });
+
+    it('records what it deletes as its undo before the column goes', async () => {
+      const { scope, fieldId, recorded, schemaRepository } = await redoDelete();
+
+      expect(recorded.map(({ schemaUpdates }) => schemaUpdates)).toEqual([0]);
+      expect(schemaRepository.updated).toHaveLength(1);
+      expect(
+        flattenUndoRedoCommands(recorded[0]!.undo).map((leaf) => [leaf.type, leaf.payload])
+      ).toEqual([
+        [
+          'ApplyFieldSnapshots',
+          {
+            ...scope,
+            recordValuesTrashId: 'field-trash',
+            valueFieldIds: [fieldId.toString()],
+            snapshots: [{ field: expect.objectContaining({ id: fieldId.toString() }), views: [] }],
+          },
+        ],
+        ['ConsumeFieldTrash', { tableId: scope.tableId, trashId: 'field-trash' }],
+      ]);
+    });
+
+    it('deletes nothing when its undo cannot be recorded', async () => {
+      const { result, schemaRepository } = await redoDelete({
+        refreshInverse: async () =>
+          err(domainError.conflict({ message: 'The reservation was lost' })),
+      });
+
+      expect(result._unsafeUnwrapErr().message).toBe('The reservation was lost');
+      expect(schemaRepository.updated).toEqual([]);
+    });
+
+    it('leaves an undo that has its values in the entry as it is', async () => {
+      const { result, recorded } = await redoDelete({ undoReadsTrash: false });
+
+      expect(result.isOk()).toBe(true);
+      expect(recorded).toEqual([]);
+    });
+  });
+
+  it.each([
+    ['a delete', false],
+    ['a redo that records its undo', true],
+  ] as const)('captures the fields that %s leaves behind without a source', async (_by, isRedo) => {
     const baseId = BaseId.create(`bse${'f'.repeat(16)}`)._unsafeUnwrap();
     const sourceTableId = TableId.create(`tbl${'g'.repeat(16)}`)._unsafeUnwrap();
     const hostTableId = TableId.create(`tbl${'h'.repeat(16)}`)._unsafeUnwrap();
@@ -860,14 +1213,42 @@ describe('DeleteFieldHandler', () => {
       new FakeFieldDeleteSnapshotSink()
     );
 
-    const command = DeleteFieldCommand.create({
-      baseId: baseId.toString(),
-      tableId: sourceTableId.toString(),
-      fieldId: sourceDisplayFieldId.toString(),
-    })._unsafeUnwrap();
+    let undo: UndoRedoCommandData | undefined;
+    const command = DeleteFieldCommand.create(
+      {
+        baseId: baseId.toString(),
+        tableId: sourceTableId.toString(),
+        fieldId: sourceDisplayFieldId.toString(),
+      },
+      isRedo
+        ? {
+            replayTrashId: 'field-trash',
+            undoReadsTrash: true,
+            refreshInverse: async (_preparation, inverse) => {
+              undo = inverse;
+              return ok(undefined);
+            },
+          }
+        : undefined
+    )._unsafeUnwrap();
 
-    const result = await handlerWithSnapshots.handle(createContext(), command);
-    expect(result.isOk()).toBe(true);
+    const result = await handlerWithSnapshots.handle(
+      {
+        ...createContext(),
+        ...(isRedo ? { undoRedo: { mode: 'redo', operationId: 'redo-operation' } } : {}),
+      },
+      command
+    );
+    undo ??= result._unsafeUnwrap().undoCommand;
+    expect(
+      flattenUndoRedoCommands(undo!).flatMap((leaf) =>
+        leaf.type === 'ApplyFieldSnapshot' ? [leaf.payload.snapshot.field.id] : []
+      )
+    ).toEqual([
+      // A delete that keeps the values in the entry restores the field itself this way too.
+      ...(isRedo ? [] : [sourceDisplayFieldId.toString()]),
+      hostLinkFieldId.toString(),
+    ]);
 
     expect(
       snapshotService.captured.map(({ tableId, fieldId, includeRecords }) => ({
@@ -879,7 +1260,7 @@ describe('DeleteFieldHandler', () => {
       {
         tableId: sourceTableId.toString(),
         fieldId: sourceDisplayFieldId.toString(),
-        includeRecords: undefined,
+        includeRecords: true,
       },
       {
         tableId: hostTableId.toString(),

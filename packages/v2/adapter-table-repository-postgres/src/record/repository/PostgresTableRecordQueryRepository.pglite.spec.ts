@@ -2,6 +2,7 @@
 import { PGlite } from '@electric-sql/pglite';
 import {
   ActorId,
+  NumberField,
   BaseId,
   CellValueMultiplicity,
   CellValueType,
@@ -1868,6 +1869,89 @@ describe('PostgresTableRecordQueryRepository projection (pglite)', () => {
       result.value.groups?.map((group) => group.fields[fixture.statusFieldId.toString()])
     ).toEqual([null, 'Done', 'Blocked', 'Open']);
   });
+
+  it.each([
+    { shape: 'repeated', invalid: 100 },
+    { shape: 'repeated', invalid: 18_000 },
+    { shape: 'distinct', invalid: 100 },
+    { shape: 'distinct', invalid: 18_000 },
+    { shape: 'long text', invalid: 20_000 },
+  ])(
+    'counts $invalid invalid number values among 20,000 $shape inputs',
+    async ({ shape, invalid }) => {
+      const { repository, context, table, nameFieldId, fullTableName } =
+        await setupRepositoryFixture({
+          db,
+          createdSchemas,
+          seed: 'loss-number-' + invalid,
+          rows: [],
+        });
+      const valid = shape === 'repeated' ? sql`'1,250.00'` : sql`to_char(i + 1000, 'FM99,999.00')`;
+      const rejected = {
+        repeated: sql`'12abc'`,
+        distinct: sql`i::text || 'abc'`,
+        'long text': sql`repeat('not an amount ', 20) || i::text`,
+      }[shape];
+      await sql`INSERT INTO ${sql.table(fullTableName)} (__id, __version, col_name)
+      SELECT 'rec' || lpad(i::text, 16, '0'), 1,
+        CASE WHEN i > ${20_000 - invalid} THEN ${rejected} ELSE ${valid} END
+      FROM generate_series(1, 20000) i`.execute(db);
+      const target = NumberField.create({
+        id: nameFieldId,
+        name: FieldName.create('Converted')._unsafeUnwrap(),
+      })._unsafeUnwrap();
+      const aggregation = table
+        .createRecordAggregation({
+          viewId: table.defaultView()._unsafeUnwrap().id().toString(),
+          fields: [{ fieldId: nameFieldId.toString(), statisticFunc: 'filled' }],
+          groupBy: [],
+        })
+        ._unsafeUnwrap();
+      const result = await repository.aggregate(context, table, aggregation, undefined, {
+        conversionTarget: target,
+      });
+      expect(result._unsafeUnwrap()).toMatchObject([{ value: 20_000, clearedCellCount: invalid }]);
+    }
+  );
+
+  it.each([
+    { storage: 'text', values: ['1,250.00', '-$20', '1.5E+06', '12abc', ''], cleared: 1 },
+    { storage: 'double precision', values: ['12.5', '-2', '3'], cleared: 0 },
+  ])(
+    'counts text conversion losses with $storage storage',
+    async ({ storage, values, cleared }) => {
+      const { repository, context, table, nameFieldId, fullTableName } =
+        await setupRepositoryFixture({
+          db,
+          createdSchemas,
+          seed: 'preview-number',
+          rows: values.map((name) => ({ name, age: 10 })),
+        });
+      if (storage === 'double precision') {
+        await sql`ALTER TABLE ${sql.table(fullTableName)} ALTER COLUMN col_name
+        TYPE double precision USING col_name::double precision`.execute(db);
+      }
+      await sql`INSERT INTO ${sql.table(fullTableName)} (__id, __version, col_name)
+      VALUES ('rec_null', 1, NULL)`.execute(db);
+      const target = NumberField.create({
+        id: nameFieldId,
+        name: FieldName.create('Converted')._unsafeUnwrap(),
+      })._unsafeUnwrap();
+      const aggregation = table
+        .createRecordAggregation({
+          viewId: table.defaultView()._unsafeUnwrap().id().toString(),
+          fields: [{ fieldId: nameFieldId.toString(), statisticFunc: 'filled' }],
+          groupBy: [],
+        })
+        ._unsafeUnwrap();
+      const result = await repository.aggregate(context, table, aggregation, undefined, {
+        conversionTarget: target,
+      });
+      expect(result._unsafeUnwrap()).toMatchObject([
+        { value: values.length, clearedCellCount: cleared },
+      ]);
+    }
+  );
 
   it('buckets date groups at the field formatting granularity in its time zone', async () => {
     const fixture = await setupRepositoryFixture({

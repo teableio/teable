@@ -34,6 +34,7 @@
     "affectedFields": "Affected fields:",
     "affectedViews": "Affected views:",
     "affectedCells": "Affected cells:",
+    "clearedCells": "Celle che verranno svuotate:",
     "affectedLinkChanges": "Related link changes:",
     "labels": {
       "tables": "Tables",
@@ -832,6 +833,7 @@
       "bannedEmailDomains": "Domini email vietati",
       "bannedEmailDomainsDescription": "Gli indirizzi email di questi domini non possono registrarsi e le relative email di invito non verranno inviate. Digita un dominio e premi Invio per aggiungerlo.",
       "bannedEmailDomainsInvalid": "Inserisci un dominio valido, ad es. example.com",
+      "bannedEmailDomainsDuplicate": "Già in elenco",
       "allowSpaceInvitation": "Consenti l'invio di inviti per lo spazio",
       "allowSpaceInvitationDescription": "Disabilitando questa opzione si impedirà agli utenti diversi dagli amministratori di invitare altri a unirsi agli spazi. Quando abilitata, i nuovi utenti invitati via email possono completare la registrazione cliccando sul link di invito nell'email, ma i link di invito condivisi non funzioneranno.",
       "allowSpaceCreation": "Consenti a tutti di creare nuovi spazi",

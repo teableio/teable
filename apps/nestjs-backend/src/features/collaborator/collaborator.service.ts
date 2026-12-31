@@ -46,6 +46,7 @@ import { getPublicFullStorageUrl } from '../attachments/plugins/utils';
 import { AuditScope } from '../audit/audit-scope';
 import { Audit, type IAuditCtx } from '../audit/audit.decorator';
 import { SettingService } from '../setting/setting.service';
+import { collaboratorHeldBy } from './collaborator-principals';
 
 export type IUniqueCollaboratorRow = {
   principal_type: PrincipalType;
@@ -1162,7 +1163,7 @@ export class CollaboratorService {
     const departmentIds = this.cls.get('organization.departments')?.map((d) => d.id);
     const collaborators = await this.prismaService.txClient().collaborator.findMany({
       where: {
-        principalId: { in: [userId, ...(departmentIds || [])] },
+        ...collaboratorHeldBy(userId, departmentIds),
         ...(searchRoles && searchRoles.length > 0 ? { roleName: { in: searchRoles } } : {}),
         ...(resourceIds ? { resourceId: { in: resourceIds } } : {}),
       },
@@ -1274,7 +1275,7 @@ export class CollaboratorService {
     const departmentIds = this.cls.get('organization.departments')?.map((d) => d.id);
     const coll = await this.prismaService.txClient().collaborator.findMany({
       where: {
-        principalId: { in: [userId, ...(departmentIds || [])] },
+        ...collaboratorHeldBy(userId, departmentIds),
         resourceType: CollaboratorType.Base,
       },
       select: {
@@ -1464,7 +1465,7 @@ export class CollaboratorService {
     }
     const collaborators = await this.prismaService.txClient().collaborator.findMany({
       where: {
-        principalId: departmentIds ? { in: [...departmentIds, userId] } : userId,
+        ...collaboratorHeldBy(userId, departmentIds),
         resourceId: {
           in: [spaceId, resourceId],
         },
@@ -1523,7 +1524,7 @@ export class CollaboratorService {
    */
   async addPluginUserToBase(baseId: string, pluginUserId: string) {
     const userId = this.cls.get('user.id');
-    const departmentIds = this.cls.get('organization.departments')?.map((d) => d.id) ?? [];
+    const departmentIds = this.cls.get('organization.departments')?.map((d) => d.id);
     const base = await this.prismaService
       .txClient()
       .base.findFirstOrThrow({
@@ -1549,7 +1550,7 @@ export class CollaboratorService {
     }
     const installerCollaborators = await this.prismaService.txClient().collaborator.findMany({
       where: {
-        principalId: { in: [...departmentIds, userId] },
+        ...collaboratorHeldBy(userId, departmentIds),
         resourceId: { in: [base.spaceId, baseId] },
       },
       select: { roleName: true },

@@ -16,7 +16,13 @@ import type {
   ILinkFieldOptions,
   ILookupOptionsRo,
 } from '@teable/core';
-import { FieldKeyType, FieldType, NumberFormattingType, Relationship } from '@teable/core';
+import {
+  FieldKeyType,
+  FieldType,
+  generateFieldId,
+  NumberFormattingType,
+  Relationship,
+} from '@teable/core';
 import type { ITableFullVo } from '@teable/openapi';
 import {
   convertField,
@@ -24,6 +30,7 @@ import {
   createTable,
   getField,
   getRecord,
+  getRecords,
   initApp,
   permanentDeleteTable,
   updateRecord,
@@ -194,6 +201,38 @@ describe('Field filter-style options persist on V2 convert/create (e2e)', () => 
       expect(reloadedOpts.filter).toEqual(filter);
       expect(reloadedOpts.filterByViewId).toBe(foreign.defaultViewId);
       expect(reloadedOpts.visibleFieldIds).toEqual([foreignPrimaryId, statusFieldId]);
+    });
+
+    it('should keep a visible field that does not exist on createField and convertField', async () => {
+      const missingFieldId = generateFieldId();
+      const link = {
+        type: FieldType.Link,
+        options: {
+          relationship: Relationship.ManyOne,
+          foreignTableId: foreign.id,
+          visibleFieldIds: [foreignPrimaryId, missingFieldId],
+        },
+      };
+      const created = await createField(host.id, { ...link, name: 'LinkMissingVisible' });
+      expect((created.options as ILinkFieldOptions).visibleFieldIds).toEqual(
+        link.options.visibleFieldIds
+      );
+
+      link.options.visibleFieldIds = [missingFieldId, statusFieldId];
+      await convertField(host.id, created.id, link);
+      const reloaded = await getField(host.id, created.id);
+      expect((reloaded.options as ILinkFieldOptions).visibleFieldIds).toEqual(
+        link.options.visibleFieldIds
+      );
+
+      // The record picker asks for the fields of the list, and gets those that exist.
+      const { records } = await getRecords(foreign.id, {
+        fieldKeyType: FieldKeyType.Id,
+        projection: link.options.visibleFieldIds,
+      });
+      expect(records.map(({ fields }) => fields)).toEqual(
+        ['todo', 'done', 'todo'].map((status) => ({ [statusFieldId]: status }))
+      );
     });
 
     it('should persist filter on createField', async () => {

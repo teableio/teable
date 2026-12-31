@@ -90,6 +90,10 @@ export type UndoRedoDeleteFieldPayload = {
   readonly fieldId: string;
   /** The trash row to recreate on redo; trusted replay metadata. */
   readonly trashId?: string;
+  /** The undo of this delete reads the values from that row (`recordValuesTrashId`). */
+  readonly undoReadsTrash?: boolean;
+  /** See `FieldDeleteSnapshotSinkInput.undoHoldSeconds`. */
+  readonly undoHoldSeconds?: number;
 };
 
 export type UndoRedoDeleteFieldsPayload = {
@@ -98,6 +102,10 @@ export type UndoRedoDeleteFieldsPayload = {
   readonly fieldIds: ReadonlyArray<string>;
   /** The trash row to recreate on redo; trusted replay metadata. */
   readonly trashId?: string;
+  /** The undo of this delete reads the values from that row (`recordValuesTrashId`). */
+  readonly undoReadsTrash?: boolean;
+  /** See `FieldDeleteSnapshotSinkInput.undoHoldSeconds`. */
+  readonly undoHoldSeconds?: number;
 };
 
 export type UndoRedoFieldViewSnapshot = {
@@ -120,6 +128,11 @@ export type UndoRedoFieldSnapshot = {
   readonly symmetricField?: SymmetricFieldRestore;
   readonly hasError?: boolean;
   readonly views: ReadonlyArray<UndoRedoFieldViewSnapshot>;
+  /**
+   * What the conditions on each field of the table depended on (`getFieldConditionKind`), kept
+   * when a view has a filter: the saved conditions fit only the fields that are still like that.
+   */
+  readonly conditionKinds?: Readonly<Record<string, string>>;
   readonly records?: ReadonlyArray<UndoRedoFieldRecordValue>;
   /** Candidate IDs only. Undo must respect edits made in the other base since deletion. */
   readonly crossBaseDependentFieldIds?: ReadonlyArray<string>;
@@ -145,6 +158,35 @@ export type UndoRedoApplyFieldSnapshotPayload = {
   readonly trashId?: string;
   readonly expectedSnapshot?: UndoRedoFieldSnapshot;
   readonly relatedViewQueries?: ReadonlyArray<UndoRedoRelatedViewQueryReplay>;
+};
+
+/**
+ * Brings back the fields of one delete whose values are in the trash row it wrote. A redo of the
+ * delete writes that row again and records this anew: another window may have changed the fields
+ * since, and the values in the row fit them as the redo deleted them.
+ */
+export type UndoRedoApplyFieldSnapshotsPayload = {
+  readonly baseId: string;
+  readonly tableId: string;
+  /** The fields as the delete found them, each after the fields it is computed from. */
+  readonly snapshots: ReadonlyArray<UndoRedoFieldSnapshot>;
+  /** Of all the snapshots: it is about the whole table, and they were taken together. */
+  readonly conditionKinds?: UndoRedoFieldSnapshot['conditionKinds'];
+  /** The trash row the delete wrote. The leaf leaves it in place; ConsumeFieldTrash removes it. */
+  readonly recordValuesTrashId: string;
+  /** The fields with values in the row. Without any, the undo does not need the row. */
+  readonly valueFieldIds: ReadonlyArray<string>;
+};
+
+/**
+ * Removes the trash row a field undo read its values from. A leaf of its own, the last of the
+ * undo, so that the only copy of the values goes after everything else is done: an undo whose
+ * progress was not recorded, or was dropped after a later leaf failed, can run again from the
+ * start and finds in the row which fields are back.
+ */
+export type UndoRedoConsumeFieldTrashPayload = {
+  readonly tableId: string;
+  readonly trashId: string;
 };
 
 export type UndoRedoReplayFieldTypeConversionPayload = UndoRedoApplyFieldSnapshotPayload;
@@ -182,6 +224,8 @@ export type UndoRedoCommandLeafType =
   | 'DeleteField'
   | 'DeleteFields'
   | 'ApplyFieldSnapshot'
+  | 'ApplyFieldSnapshots'
+  | 'ConsumeFieldTrash'
   | 'ReplayFieldTypeConversion'
   | 'ApplyViewSnapshot'
   | 'DeleteView'
@@ -202,6 +246,8 @@ export const undoRedoCommandVersions = {
   DeleteField: 2,
   DeleteFields: 2,
   ApplyFieldSnapshot: 3,
+  ApplyFieldSnapshots: 1,
+  ConsumeFieldTrash: 1,
   ReplayFieldTypeConversion: 1,
   ApplyViewSnapshot: 1,
   DeleteView: 1,
@@ -303,6 +349,18 @@ export type UndoRedoApplyFieldSnapshotCommandData = {
   readonly payload: UndoRedoApplyFieldSnapshotPayload;
 };
 
+export type UndoRedoApplyFieldSnapshotsCommandData = {
+  readonly type: 'ApplyFieldSnapshots';
+  readonly version: number;
+  readonly payload: UndoRedoApplyFieldSnapshotsPayload;
+};
+
+export type UndoRedoConsumeFieldTrashCommandData = {
+  readonly type: 'ConsumeFieldTrash';
+  readonly version: number;
+  readonly payload: UndoRedoConsumeFieldTrashPayload;
+};
+
 export type UndoRedoReplayFieldTypeConversionCommandData = {
   readonly type: 'ReplayFieldTypeConversion';
   readonly version: number;
@@ -345,6 +403,8 @@ export type UndoRedoCommandLeafData =
   | UndoRedoDeleteFieldCommandData
   | UndoRedoDeleteFieldsCommandData
   | UndoRedoApplyFieldSnapshotCommandData
+  | UndoRedoApplyFieldSnapshotsCommandData
+  | UndoRedoConsumeFieldTrashCommandData
   | UndoRedoReplayFieldTypeConversionCommandData
   | UndoRedoApplyViewSnapshotCommandData
   | UndoRedoDeleteViewCommandData
@@ -371,6 +431,8 @@ export type UndoRedoCommandPayloadByType = {
   DeleteField: UndoRedoDeleteFieldPayload;
   DeleteFields: UndoRedoDeleteFieldsPayload;
   ApplyFieldSnapshot: UndoRedoApplyFieldSnapshotPayload;
+  ApplyFieldSnapshots: UndoRedoApplyFieldSnapshotsPayload;
+  ConsumeFieldTrash: UndoRedoConsumeFieldTrashPayload;
   ReplayFieldTypeConversion: UndoRedoReplayFieldTypeConversionPayload;
   ApplyViewSnapshot: UndoRedoApplyViewSnapshotPayload;
   DeleteView: UndoRedoDeleteViewPayload;
@@ -391,6 +453,8 @@ export type UndoRedoCommandDataByType = {
   DeleteField: UndoRedoDeleteFieldCommandData;
   DeleteFields: UndoRedoDeleteFieldsCommandData;
   ApplyFieldSnapshot: UndoRedoApplyFieldSnapshotCommandData;
+  ApplyFieldSnapshots: UndoRedoApplyFieldSnapshotsCommandData;
+  ConsumeFieldTrash: UndoRedoConsumeFieldTrashCommandData;
   ReplayFieldTypeConversion: UndoRedoReplayFieldTypeConversionCommandData;
   ApplyViewSnapshot: UndoRedoApplyViewSnapshotCommandData;
   DeleteView: UndoRedoDeleteViewCommandData;
@@ -625,4 +689,11 @@ export interface IUndoRedoStore {
     token: string,
     keepRedoOperationId?: boolean
   ): Promise<Result<void, DomainError>>;
+  /**
+   * Release the reservation and drop its group from the history, in both directions: what the
+   * group needs is permanently gone, and keeping it would block every older entry. Reject a
+   * group that has completed a leaf. `withOlder` also drops every entry recorded before the
+   * group: they were written for a table that the group can no longer bring back.
+   */
+  discard(scope: UndoScope, token: string, withOlder?: boolean): Promise<Result<void, DomainError>>;
 }

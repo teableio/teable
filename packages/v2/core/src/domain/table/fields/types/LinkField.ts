@@ -268,22 +268,6 @@ export class LinkField
     });
   }
 
-  visibleFields(
-    foreignTable: ForeignTable
-  ): Result<ReadonlyArray<Field> | null | undefined, DomainError> {
-    return this.ensureForeignTable(foreignTable).andThen(() => {
-      const fieldIds = this.visibleFieldIds();
-      if (fieldIds === null || fieldIds === undefined) return ok(fieldIds);
-      return fieldIds.reduce<Result<ReadonlyArray<Field>, DomainError>>(
-        (acc, fieldId) =>
-          acc.andThen((fields) =>
-            foreignTable.fieldById(fieldId).map((field) => [...fields, field])
-          ),
-        ok([])
-      );
-    });
-  }
-
   buildSymmetricField(params: {
     foreignTable: ForeignTable;
     hostTable: Table;
@@ -350,9 +334,8 @@ export class LinkField
 
     const lookupResult = this.lookupField(foreignTable);
     if (lookupResult.isErr()) return err(lookupResult.error);
-
-    const visibleResult = this.visibleFields(foreignTable);
-    if (visibleResult.isErr()) return err(visibleResult.error);
+    // The fields it lists need not be there. The list only says which of them to show, and can name
+    // its own other half, one a restore brings back after it, or one deleted since.
 
     const relationship = this.relationship().toString();
     if (relationship === 'manyMany' || (relationship === 'oneMany' && this.isOneWay())) {

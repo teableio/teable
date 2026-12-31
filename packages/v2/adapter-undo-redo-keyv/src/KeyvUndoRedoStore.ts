@@ -86,6 +86,9 @@ type StoredGroup = {
   unavailable?: boolean;
 };
 
+/** The expiry a discarded group gets: past for every clock, and no group gets it otherwise. */
+const DISCARDED = 0;
+
 type LoadedState = {
   groups: StoredGroup[];
   entryIds: string[];
@@ -803,6 +806,48 @@ export class KeyvUndoRedoStore implements IUndoRedoStore {
     return ok(undefined);
   }
 
+  async discard(scope: UndoScope, token: string, withOlder = false) {
+    return this.enqueueScope(scope, () => this.discardUnlocked(scope, token, withOlder));
+  }
+
+  private async discardUnlocked(scope: UndoScope, token: string, withOlder: boolean) {
+    const loaded = await this.loadState(scope);
+    if (loaded.isErr()) return err(loaded.error);
+    const state = loaded.value;
+    const reservation = state.reservation;
+    if (!reservation || reservation.token !== token || !this.isLiveReservation(reservation)) {
+      return err(
+        domainError.conflict({
+          code: 'undo_redo.reservation_conflict',
+          message: 'Undo/redo reservation token does not match',
+        })
+      );
+    }
+    if (reservation.executionStatus === 'succeeded' || reservation.executedLeafIndex > 0) {
+      return err(
+        domainError.conflict({
+          code: 'undo_redo.reservation_conflict',
+          message: 'Started undo/redo reservation cannot be discarded',
+        })
+      );
+    }
+    const target = this.groupAtEntryIndex(
+      state,
+      reservation.mode === 'undo' ? state.cursor - 1 : state.cursor
+    );
+    // Both directions already skip an expired group. Removing it instead would shift the entry
+    // positions that the redo retry markers are bound to: the next append, which ends those, does.
+    // A fixed past time, not this instance's clock: an instance whose clock is behind would still
+    // find the group live and replay it.
+    if (target) {
+      const index = state.groups.indexOf(target.group);
+      for (const group of state.groups.slice(withOlder ? 0 : index, index + 1))
+        group.expiresAt = DISCARDED;
+    }
+    await this.persistAfterCursorChange(scope, state, reservation.cursorAfterCommit);
+    return ok(undefined);
+  }
+
   private toPublicReservation(
     _scope: UndoScope,
     state: LoadedState,
@@ -1159,8 +1204,13 @@ export class KeyvUndoRedoStore implements IUndoRedoStore {
         })
       );
     }
-    const groups = appliedGroups.filter((group) => !matching.includes(group));
-    const discarded = state.groups.slice(appliedGroupCount);
+    // One that was discarded would count towards the capacity, and push out an older one.
+    const isLeftOut = (group: StoredGroup) => group.expiresAt === DISCARDED;
+    const groups = appliedGroups.filter((group) => !matching.includes(group) && !isLeftOut(group));
+    const discarded = [
+      ...appliedGroups.filter(isLeftOut),
+      ...state.groups.slice(appliedGroupCount),
+    ];
     const deadlines = matching.flatMap((group) =>
       group.expiresAt === undefined ? [] : [group.expiresAt]
     );

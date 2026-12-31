@@ -4,6 +4,7 @@ export * from './db';
 export * from './ensureRowOrderColumnOnline';
 export * from './errors';
 export * from './installAutoNumberCounterGlobals';
+export * from './installRegexpValidation';
 export * from './installUndoCaptureGlobals';
 export * from './sqlIdentifiers';
 export * from './undoCapture';

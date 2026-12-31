@@ -12,6 +12,7 @@ import { CheckboxField } from '../../fields/types/CheckboxField';
 import { CreatedByField } from '../../fields/types/CreatedByField';
 import { CreatedTimeField } from '../../fields/types/CreatedTimeField';
 import { DateField } from '../../fields/types/DateField';
+import { DateTimeFormatting } from '../../fields/types/DateTimeFormatting';
 import { FormulaExpression } from '../../fields/types/FormulaExpression';
 import { FormulaField } from '../../fields/types/FormulaField';
 import { LastModifiedByField } from '../../fields/types/LastModifiedByField';
@@ -19,6 +20,8 @@ import { LastModifiedTimeField } from '../../fields/types/LastModifiedTimeField'
 import { LinkField } from '../../fields/types/LinkField';
 import { LinkFieldConfig } from '../../fields/types/LinkFieldConfig';
 import { LongTextField } from '../../fields/types/LongTextField';
+import { LookupField } from '../../fields/types/LookupField';
+import { LookupOptions } from '../../fields/types/LookupOptions';
 import { MultipleSelectField } from '../../fields/types/MultipleSelectField';
 import { NumberField } from '../../fields/types/NumberField';
 import { RatingField } from '../../fields/types/RatingField';
@@ -39,7 +42,11 @@ import { AttachmentConditionSpec } from './AttachmentConditionSpec';
 import { ButtonConditionSpec } from './ButtonConditionSpec';
 import { CheckboxConditionSpec } from './CheckboxConditionSpec';
 import { DateConditionSpec } from './DateConditionSpec';
-import { FieldConditionSpecBuilder } from './FieldConditionSpecBuilder';
+import {
+  FieldConditionSpecBuilder,
+  getFieldConditionKind,
+  isSameFieldConditionKind,
+} from './FieldConditionSpecBuilder';
 import { FormulaConditionSpec } from './FormulaConditionSpec';
 import { LinkConditionSpec } from './LinkConditionSpec';
 import { LongTextConditionSpec } from './LongTextConditionSpec';
@@ -219,6 +226,93 @@ const buildFields = () => {
     rollupField,
   };
 };
+
+describe('getFieldConditionKind', () => {
+  const fields = buildFields();
+  const formulaOf = (cellValueType: CellValueType, isMultiple = false) =>
+    FormulaField.create({
+      id: fieldId('t'),
+      name: fieldName('Formula'),
+      expression: FormulaExpression.create('1')._unsafeUnwrap(),
+      resultType: {
+        cellValueType,
+        isMultipleCellValue: isMultiple
+          ? CellValueMultiplicity.multiple()
+          : CellValueMultiplicity.single(),
+      },
+    })._unsafeUnwrap();
+  const lookupOf = (innerField: Field) =>
+    LookupField.create({
+      id: fieldId('x'),
+      name: fieldName('Lookup'),
+      innerField,
+      lookupOptions: LookupOptions.create({
+        linkFieldId: fieldId('v').toString(),
+        foreignTableId: tableId('c').toString(),
+        lookupFieldId: innerField.id().toString(),
+      })._unsafeUnwrap(),
+    })._unsafeUnwrap();
+
+  it('tells apart fields that do not take the same conditions', () => {
+    const kinds = [
+      fields.textField,
+      fields.numberField,
+      fields.singleSelectField,
+      fields.userSingleField,
+      fields.userMultiField,
+      formulaOf(CellValueType.string()),
+      formulaOf(CellValueType.number()),
+      formulaOf(CellValueType.string(), true),
+      lookupOf(fields.textField),
+      lookupOf(fields.singleSelectField),
+    ].map(getFieldConditionKind);
+    expect(new Set(kinds).size).toBe(kinds.length);
+  });
+
+  it('is the same for a field whose conditions stay valid', () => {
+    expect(getFieldConditionKind(fields.longTextField)).toBe(
+      getFieldConditionKind(fields.textField)
+    );
+    expect(getFieldConditionKind(lookupOf(fields.longTextField))).toBe(
+      getFieldConditionKind(lookupOf(fields.textField))
+    );
+    expect(getFieldConditionKind(formulaOf(CellValueType.string()))).toBe(
+      getFieldConditionKind(fields.formulaField)
+    );
+  });
+
+  it('tells days from dates with a time, which matters only when fields are compared', () => {
+    const [day, time] = ['None', 'HH:mm'].map((each) =>
+      DateField.create({
+        id: fieldId('h'),
+        name: fieldName('Date'),
+        formatting: DateTimeFormatting.create({
+          date: 'YYYY-MM-DD',
+          time: each,
+          timeZone: 'utc',
+        })._unsafeUnwrap(),
+      })._unsafeUnwrap()
+    ) as [DateField, DateField];
+    for (const [one, other] of [
+      [day, time],
+      [lookupOf(day), lookupOf(time)],
+    ] as const) {
+      const [days, times] = [getFieldConditionKind(one), getFieldConditionKind(other)];
+      expect(isSameFieldConditionKind(days, times, true)).toBe(false);
+      expect(isSameFieldConditionKind(times, days, true)).toBe(false);
+      expect(isSameFieldConditionKind(days, times, false)).toBe(true);
+      expect(isSameFieldConditionKind(times, times, true)).toBe(true);
+    }
+
+    const number = getFieldConditionKind(fields.numberField);
+    for (const isComparison of [true, false]) {
+      expect(isSameFieldConditionKind(getFieldConditionKind(day), number, isComparison)).toBe(
+        false
+      );
+      expect(isSameFieldConditionKind(number, undefined, isComparison)).toBe(false);
+    }
+  });
+});
 
 describe('RecordCondition operators', () => {
   it('matches valid operators by field type and value type', () => {

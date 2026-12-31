@@ -42,6 +42,7 @@ import {
   buildComputedOutboxStaleRecoverySelectQuery,
   buildComputedOutboxTaskStatesQuery,
   buildComputedOutboxWakeupCandidatesQuery,
+  qualifyComputedOutboxTable,
   type ComputedAnomalyFocus,
   type ComputedAnomalyProbeCursors,
   type ComputedAnomalyProbeRow,
@@ -117,6 +118,7 @@ export type IComputedOutboxLockConvoy = {
 };
 
 export type IComputedOutboxMaintenanceAnomaly = {
+  groupMissingRerunInputs?: boolean;
   kind: 'dead' | 'stale';
   taskId: string;
   baseId: string;
@@ -1428,13 +1430,34 @@ export class DataDbClientManager {
     limit: number
   ): Promise<IComputedOutboxMaintenanceAnomalySnapshot> {
     const client = createComputedOutboxMaintenanceKnex(target);
-    const query = buildComputedOutboxAnomalyListQuery(target, processingLeaseMs, limit);
-
     try {
+      const hasRerunStorage =
+        target.storage === 'default' ||
+        (
+          await client
+            .raw<{ rows: Array<{ ready: boolean }> }>(
+              `select to_regclass(?) is not null and count(*) = 6 as ready
+             from pg_attribute where attrelid = to_regclass(?) and not attisdropped
+               and attname in ('worker_lane', 'stage_depth', 'predecessor_task_id',
+                 'change_type', 'dirty_stats', 'seed_record_ids')`,
+              [
+                qualifyComputedOutboxTable(target, 'computed_update_dead_letter_seed'),
+                qualifyComputedOutboxTable(target, 'computed_update_dead_letter'),
+              ]
+            )
+            .timeout(COMPUTED_OUTBOX_MAINTENANCE_QUERY_TIMEOUT_MS, { cancel: true })
+        ).rows[0].ready;
+      const query = buildComputedOutboxAnomalyListQuery(
+        { ...target, workerLane: resolveComputedWorkerLane() },
+        processingLeaseMs,
+        limit,
+        hasRerunStorage
+      );
       const result = await client
         .raw<{
           rows: Array<{
             kind: 'dead' | 'stale';
+            groupMissingRerunInputs: boolean;
             taskId: string;
             baseId: string;
             seedTableId: string;
@@ -1455,6 +1478,7 @@ export class DataDbClientManager {
         total: Number(result.rows[0]?.total ?? 0),
         items: result.rows.map((row) => ({
           kind: row.kind,
+          groupMissingRerunInputs: row.groupMissingRerunInputs,
           taskId: String(row.taskId),
           baseId: String(row.baseId),
           seedTableId: String(row.seedTableId),

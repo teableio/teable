@@ -55,7 +55,12 @@ export const PluginContent = (props: IPluginContentProps) => {
   }
 
   return (
-    <div ref={ref} className={cn('relative size-full overflow-hidden', className)}>
+    <div
+      ref={ref}
+      className={cn('relative size-full overflow-hidden', className)}
+      // whether a plugin holds unsaved work is not for the page to know: see useReloadStaleTab
+      data-keep-tab-open=""
+    >
       {renderType === RenderType.Iframe && (
         <>
           {!bridge && (

@@ -31,7 +31,24 @@ import type {
 import type { DependencyContainer } from '@teable/v2-di';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import { sql, type Generated, type Kysely } from 'kysely';
+import { pick } from 'lodash';
 import { err } from 'neverthrow';
+import { IThresholdConfig, ThresholdConfig } from '../../configs/threshold.config';
+import {
+  copyFieldTrashRecordValues,
+  deleteFieldTrashRecordValues,
+  existingColumns,
+  FIELD_TRASH_RECORD_TABLE,
+  FIELD_TRASH_UNDO_HOLD_KEY,
+  FIELD_TRASH_UNDO_READS_KEY,
+  FIELD_TRASH_UNDO_TYPE,
+  fieldTrashRecordWritesEnabled,
+  fieldTrashUndoHoldSeconds,
+  heldFieldTrashExpired,
+  removeFieldTrashRecordFields,
+  type IFieldTrashRecordColumn,
+  type IFieldTrashRecordDb,
+} from '../trash/field-trash-record';
 import { V2ContainerService } from './v2-container.service';
 import { V2ProjectionRegistrar, type IV2ProjectionRegistrar } from './v2-projection-registrar';
 
@@ -55,12 +72,20 @@ type ILegacyColumnMeta = NonNullable<UndoRedoFieldSnapshot['views'][number]['col
 type ILegacyDeletedField = Omit<IFieldVo, 'columnMeta'> & {
   config?: unknown;
   columnMeta?: Record<string, ILegacyColumnMeta>;
+  /** What the delete saved of the other half of a link. */
+  symmetricField?: UndoRedoFieldSnapshot['symmetricField'];
   references?: string[];
 };
 
 type ILegacyDeleteFieldsPayloadSnapshot = {
   fields: ILegacyDeletedField[];
   records?: Array<{ id: string; fields: Record<string, unknown> }>;
+  /** The values were copied into this table instead of `records`. */
+  recordValues?: typeof FIELD_TRASH_RECORD_TABLE;
+  /** See `FIELD_TRASH_UNDO_READS_KEY`. */
+  [FIELD_TRASH_UNDO_READS_KEY]?: true;
+  /** See `FIELD_TRASH_UNDO_HOLD_KEY`. */
+  [FIELD_TRASH_UNDO_HOLD_KEY]?: number;
 };
 
 type ILegacyLookupOptions = NonNullable<IFieldVo['lookupOptions']>;
@@ -90,6 +115,10 @@ type IV2FieldDeleteCompatCompletionInput = {
   userId: string;
   operationId: string;
   replayOperationId?: string;
+  copyRecordValues?: boolean;
+  undoReadsTrash?: boolean;
+  /** See `fieldTrashUndoHoldSeconds`. */
+  undoHoldSeconds?: number;
   snapshots: ReadonlyArray<FieldDeleteSnapshotItem>;
   referencesByFieldId: ReadonlyMap<string, ReadonlyArray<string>>;
 };
@@ -326,6 +355,7 @@ const legacyPayloadFromSnapshots = (
     fields.push({
       ...legacyFieldFromDto(fieldDto, snapshot),
       ...(Object.keys(columnMeta).length > 0 ? { columnMeta } : {}),
+      ...(snapshot.symmetricField ? { symmetricField: snapshot.symmetricField } : {}),
       references: [...fieldIds, ...(referencesByFieldId.get(snapshot.field.id) ?? [])],
     });
   }
@@ -350,21 +380,29 @@ const getReferencesByFieldId = (
 
 const replayOperationIdExpression = sql<string>`cast(table_trash.snapshot as jsonb) ->> 'replayOperationId'`;
 
-const hasReplaySnapshot = async (
+/** The fields of the entry a redo wrote, if it wrote one; `undefined` if it did not. */
+const replaySnapshotFieldIds = async (
   db: Kysely<IV2FieldDeleteCompatDb>,
   tableId: string,
   trashId: string,
   replayOperationId: string
-): Promise<boolean> => {
+): Promise<string[] | undefined> => {
+  // The field definitions alone: a row written with the values inline holds whole columns.
   const row = await db
     .selectFrom('table_trash')
-    .select('id')
+    .select(sql<unknown>`snapshot::json -> 'fields'`.as('fields'))
     .where('id', '=', trashId)
     .where('table_id', '=', tableId)
-    .where('resource_type', '=', ResourceType.Field)
+    // The trash may have been emptied since: the entry is then held, or kept as a mark.
+    .where('resource_type', 'in', [ResourceType.Field, FIELD_TRASH_UNDO_TYPE])
     .where(replayOperationIdExpression, '=', replayOperationId)
     .executeTakeFirst();
-  return row !== undefined;
+  if (!row) return undefined;
+  return Array.isArray(row.fields)
+    ? row.fields.flatMap((field: { id?: unknown } | null) =>
+        typeof field?.id === 'string' ? [field.id] : []
+      )
+    : [];
 };
 
 type ILegacyTrashSnapshot = {
@@ -380,7 +418,17 @@ const parseLegacyTrashSnapshot = (raw: string | undefined): ILegacyTrashSnapshot
     };
     if (!Array.isArray(parsed.fields)) return undefined;
     return {
-      payload: { fields: parsed.fields, records: parsed.records },
+      payload: {
+        fields: parsed.fields,
+        records: parsed.records,
+        ...(parsed.recordValues === FIELD_TRASH_RECORD_TABLE
+          ? { recordValues: FIELD_TRASH_RECORD_TABLE }
+          : {}),
+        ...(parsed[FIELD_TRASH_UNDO_READS_KEY] ? { [FIELD_TRASH_UNDO_READS_KEY]: true } : {}),
+        ...(typeof parsed[FIELD_TRASH_UNDO_HOLD_KEY] === 'number'
+          ? { [FIELD_TRASH_UNDO_HOLD_KEY]: parsed[FIELD_TRASH_UNDO_HOLD_KEY] }
+          : {}),
+      },
       ...(parsed.replayOperationId ? { replayOperationId: parsed.replayOperationId } : {}),
     };
   } catch {
@@ -388,22 +436,36 @@ const parseLegacyTrashSnapshot = (raw: string | undefined): ILegacyTrashSnapshot
   }
 };
 
+/** The payload with the longest of its hold and those of `others`. */
+const withLongerHold = (
+  payload: ILegacyDeleteFieldsPayloadSnapshot,
+  ...others: ReadonlyArray<ILegacyDeleteFieldsPayloadSnapshot | undefined>
+): ILegacyDeleteFieldsPayloadSnapshot => {
+  const hold = Math.max(
+    payload[FIELD_TRASH_UNDO_HOLD_KEY] ?? 0,
+    ...others.map((other) => other?.[FIELD_TRASH_UNDO_HOLD_KEY] ?? 0)
+  );
+  return hold ? { ...payload, [FIELD_TRASH_UNDO_HOLD_KEY]: hold } : payload;
+};
+
 // A redo runs one DeleteField leaf per field, all sharing the batch's trash id;
-// merge their snapshots so the recreated entry still holds the whole batch.
+// merge their snapshots so the recreated entry still holds the whole batch. The values of
+// `replacedFieldIds` in `existing` give way to those of `incoming`, empty cells included.
 const mergeLegacyPayload = (
   existing: ILegacyDeleteFieldsPayloadSnapshot,
-  incoming: ILegacyDeleteFieldsPayloadSnapshot
+  incoming: ILegacyDeleteFieldsPayloadSnapshot,
+  replacedFieldIds: ReadonlyArray<string>
 ): ILegacyDeleteFieldsPayloadSnapshot => {
   const fields = new Map(existing.fields.map((field) => [field.id, field]));
   for (const field of incoming.fields) {
     fields.set(field.id, field);
   }
-  const records = new Map(
-    (existing.records ?? []).map((record) => [
-      record.id,
-      { id: record.id, fields: { ...record.fields } },
-    ])
-  );
+  const replaced = new Set(replacedFieldIds);
+  const records = new Map<string, { id: string; fields: Record<string, unknown> }>();
+  for (const record of existing.records ?? []) {
+    const kept = Object.entries(record.fields).filter(([fieldId]) => !replaced.has(fieldId));
+    if (kept.length) records.set(record.id, { id: record.id, fields: Object.fromEntries(kept) });
+  }
   for (const record of incoming.records ?? []) {
     const prior = records.get(record.id);
     records.set(record.id, {
@@ -411,16 +473,59 @@ const mergeLegacyPayload = (
       fields: { ...(prior?.fields ?? {}), ...record.fields },
     });
   }
-  return {
-    fields: [...fields.values()],
-    ...(records.size ? { records: [...records.values()] } : {}),
-  };
+  return withLongerHold(
+    {
+      fields: [...fields.values()],
+      ...(records.size ? { records: [...records.values()] } : {}),
+      ...((existing.recordValues ?? incoming.recordValues)
+        ? { recordValues: FIELD_TRASH_RECORD_TABLE }
+        : {}),
+      ...((existing[FIELD_TRASH_UNDO_READS_KEY] ?? incoming[FIELD_TRASH_UNDO_READS_KEY])
+        ? { [FIELD_TRASH_UNDO_READS_KEY]: true }
+        : {}),
+    },
+    existing,
+    incoming
+  );
+};
+
+/**
+ * Stored columns of the deleted fields. Computed fields have no values to keep, as when the
+ * snapshot reads them.
+ */
+const recordValueColumns = (
+  snapshots: ReadonlyArray<FieldDeleteSnapshotItem>
+): Result<{ dbTableName: string; columns: IFieldTrashRecordColumn[] } | undefined, DomainError> => {
+  let dbTableName: string | undefined;
+  const columns: IFieldTrashRecordColumn[] = [];
+  for (const { table, snapshot } of snapshots) {
+    const fieldId = snapshot.field.id;
+    const field = table.getField((candidate) => candidate.id().toString() === fieldId);
+    if (field.isErr()) return err(field.error);
+    if (field.value.computed().toBoolean()) continue;
+    const tableName = table.dbTableName().andThen((name) => name.value());
+    if (tableName.isErr()) return err(tableName.error);
+    if (dbTableName !== undefined && dbTableName !== tableName.value) {
+      return err(domainError.invariant({ message: 'Field delete snapshots span tables' }));
+    }
+    dbTableName = tableName.value;
+    // The snapshot reads a field without a physical name from its id, as does this copy.
+    const column = field.value.dbFieldName().andThen((name) => name.value());
+    columns.push({ fieldId, column: column.isOk() ? column.value : fieldId });
+  }
+  return ok(dbTableName === undefined ? undefined : { dbTableName, columns });
 };
 
 const serializeLegacyTrashSnapshot = (
   payload: ILegacyDeleteFieldsPayloadSnapshot,
   replayOperationId?: string
-): string => JSON.stringify({ ...payload, ...(replayOperationId ? { replayOperationId } : {}) });
+): string =>
+  JSON.stringify({
+    // In front of the values that may be inline: see FIELD_TRASH_UNDO_READS_START.
+    ...pick(payload, FIELD_TRASH_UNDO_READS_KEY),
+    ...payload,
+    ...(replayOperationId ? { replayOperationId } : {}),
+  });
 
 export class V2FieldDeleteCompatCompletion implements IFieldDeleteSnapshotSinkCompletion {
   constructor(
@@ -433,7 +538,34 @@ export class V2FieldDeleteCompatCompletion implements IFieldDeleteSnapshotSinkCo
     return this.input.operationId;
   }
 
-  async complete(context: IExecutionContext): Promise<Result<void, DomainError>> {
+  /** See `FIELD_TRASH_UNDO_HOLD_KEY`; the redo command carries it. */
+  get undoHoldSeconds(): number | undefined {
+    return this.input.undoHoldSeconds || undefined;
+  }
+
+  private buildPayload(tableMapper: ITableMapper, earlierUndoHoldSeconds = 0) {
+    const { snapshots, referencesByFieldId, copyRecordValues, undoReadsTrash } = this.input;
+    const undoHoldSeconds = Math.max(this.input.undoHoldSeconds ?? 0, earlierUndoHoldSeconds);
+    return legacyPayloadFromSnapshots(tableMapper, snapshots, referencesByFieldId).andThen(
+      (payload) =>
+        (copyRecordValues ? recordValueColumns(snapshots) : ok(undefined)).map((valueColumns) => {
+          const legacyPayload: ILegacyDeleteFieldsPayloadSnapshot = {
+            ...payload,
+            ...(valueColumns ? { recordValues: FIELD_TRASH_RECORD_TABLE } : {}),
+            ...(undoReadsTrash || earlierUndoHoldSeconds
+              ? { [FIELD_TRASH_UNDO_READS_KEY]: true }
+              : {}),
+            ...(undoHoldSeconds ? { [FIELD_TRASH_UNDO_HOLD_KEY]: undoHoldSeconds } : {}),
+          };
+          return { legacyPayload, valueColumns };
+        })
+    );
+  }
+
+  async complete(
+    context: IExecutionContext,
+    earlierUndoHoldSeconds?: number
+  ): Promise<Result<void, DomainError>> {
     const transaction = getPostgresTransaction<IV2FieldDeleteCompatDb>(context, 'data');
     if (this.input.replayOperationId && !transaction) {
       return err(
@@ -441,18 +573,26 @@ export class V2FieldDeleteCompatCompletion implements IFieldDeleteSnapshotSinkCo
       );
     }
     const container = await this.v2ContainerService.getContainerForTable(this.input.tableId);
-    const db = transaction ?? container.resolve<Kysely<IV2FieldDeleteCompatDb>>(v2DataDbTokens.db);
-    const tableMapper = container.resolve<ITableMapper>(v2CoreTokens.tableMapper);
-    const legacyPayloadResult = legacyPayloadFromSnapshots(
-      tableMapper,
-      this.input.snapshots,
-      this.input.referencesByFieldId
+    const db: Kysely<IV2FieldDeleteCompatDb> =
+      transaction ?? container.resolve<Kysely<IV2FieldDeleteCompatDb>>(v2DataDbTokens.db);
+    const built = this.buildPayload(
+      container.resolve<ITableMapper>(v2CoreTokens.tableMapper),
+      earlierUndoHoldSeconds
     );
-    if (legacyPayloadResult.isErr()) {
-      return err(legacyPayloadResult.error);
-    }
-    const legacyPayload = legacyPayloadResult.value;
+    if (built.isErr()) return err(built.error);
+    const { legacyPayload, valueColumns } = built.value;
     const { operationId, tableId, userId, replayOperationId } = this.input;
+    // Runs before the columns are dropped, in the same data transaction as the trash row.
+    // A data database may not have the table while writes are disabled, so it is touched
+    // only for a copy, or for a row that already has one.
+    const copyRecordValues = async () => {
+      if (!valueColumns) return;
+      await copyFieldTrashRecordValues(db.withTables<IFieldTrashRecordDb>(), {
+        trashId: operationId,
+        tableId,
+        ...valueColumns,
+      });
+    };
 
     if (!replayOperationId) {
       await db
@@ -465,34 +605,78 @@ export class V2FieldDeleteCompatCompletion implements IFieldDeleteSnapshotSinkCo
           snapshot: serializeLegacyTrashSnapshot(legacyPayload),
         })
         .execute();
+      await copyRecordValues();
+      const { undoHoldSeconds } = this.input;
+      if (undoHoldSeconds) {
+        await db
+          .deleteFrom('table_trash')
+          .where('table_id', '=', tableId)
+          .where('resource_type', '=', FIELD_TRASH_UNDO_TYPE)
+          .where(heldFieldTrashExpired(undoHoldSeconds))
+          .execute();
+      }
       return ok(undefined);
     }
 
+    return this.writeReplay(db, legacyPayload, copyRecordValues);
+  }
+
+  private async writeReplay(
+    db: Kysely<IV2FieldDeleteCompatDb>,
+    legacyPayload: ILegacyDeleteFieldsPayloadSnapshot,
+    copyRecordValues: () => Promise<void>
+  ): Promise<Result<void, DomainError>> {
+    const { operationId, tableId, userId, replayOperationId } = this.input;
+    // An undo consumes the entry it read, in the trash or held after it left the trash.
+    // One whose consume was lost may still be there: the redo takes it over either way.
     const existing = await db
       .selectFrom('table_trash')
       .where('id', '=', operationId)
       .where('table_id', '=', tableId)
-      .where('resource_type', '=', ResourceType.Field)
+      .where('resource_type', 'in', [ResourceType.Field, FIELD_TRASH_UNDO_TYPE])
       .select(['snapshot'])
       .executeTakeFirst();
     const existingSnapshot = parseLegacyTrashSnapshot(existing?.snapshot);
     // Merge across the leaves of one batch redo, including a retry that took a new
     // reservation id; a row written by an original delete is replaced instead. The
     // callers hold the exclusive table lease, so this read-then-write is serialized.
-    const payloadToWrite =
-      existingSnapshot?.replayOperationId != null
-        ? mergeLegacyPayload(existingSnapshot.payload, legacyPayload)
-        : legacyPayload;
-    const snapshot = serializeLegacyTrashSnapshot(payloadToWrite, replayOperationId);
+    const mergesReplay = existingSnapshot?.replayOperationId != null;
+    // A field that has its column again was brought back since this redo kept its values: the
+    // values it has now replace them. One without its column keeps them; its capture read none.
+    // A field this redo deletes as computed has no values, whatever it was when they were kept.
+    const replaced = mergesReplay ? await this.replacedFields(db) : ok([]);
+    if (replaced.isErr()) return err(replaced.error);
+    const { payload, createdTime } = mergesReplay
+      ? {
+          payload: mergeLegacyPayload(existingSnapshot.payload, legacyPayload, replaced.value),
+          createdTime: {},
+        }
+      : {
+          payload: withLongerHold(legacyPayload, existingSnapshot?.payload),
+          createdTime: { created_time: sql<Date>`now()` },
+        };
+    const snapshot = serializeLegacyTrashSnapshot(payload, replayOperationId);
 
     if (existing) {
       await db
         .updateTable('table_trash')
-        .set({ snapshot, created_by: userId })
+        .set({
+          snapshot,
+          created_by: userId,
+          resource_type: ResourceType.Field,
+          ...createdTime,
+        })
         .where('id', '=', operationId)
         .where('table_id', '=', tableId)
-        .where('resource_type', '=', ResourceType.Field)
+        .where('resource_type', 'in', [ResourceType.Field, FIELD_TRASH_UNDO_TYPE])
         .execute();
+      if (existingSnapshot?.payload.recordValues) {
+        const values = db.withTables<IFieldTrashRecordDb>();
+        await (mergesReplay
+          ? removeFieldTrashRecordFields(values, operationId, replaced.value)
+          : deleteFieldTrashRecordValues(values, operationId));
+      }
+      await copyRecordValues();
     } else {
       const idTaken = await db
         .selectFrom('table_trash')
@@ -512,17 +696,50 @@ export class V2FieldDeleteCompatCompletion implements IFieldDeleteSnapshotSinkCo
           snapshot,
         })
         .execute();
+      await copyRecordValues();
     }
 
     return ok(undefined);
+  }
+
+  /** The deleted fields whose stored column the table has, and those it deletes as computed. */
+  private async replacedFields(
+    db: Kysely<IV2FieldDeleteCompatDb>
+  ): Promise<Result<string[], DomainError>> {
+    const stored = recordValueColumns(this.input.snapshots);
+    if (stored.isErr()) return err(stored.error);
+    const storedIds = new Set(stored.value?.columns.map(({ fieldId }) => fieldId));
+    const computed = this.input.snapshots
+      .map(({ snapshot }) => snapshot.field.id)
+      .filter((fieldId) => !storedIds.has(fieldId));
+    if (!stored.value) return ok(computed);
+    const { dbTableName, columns } = stored.value;
+    const present = await existingColumns(
+      db,
+      dbTableName,
+      columns.map(({ column }) => column)
+    );
+    return ok([
+      ...columns.filter(({ column }) => present.has(column)).map(({ fieldId }) => fieldId),
+      ...computed,
+    ]);
   }
 }
 
 export class V2FieldDeleteSnapshotSink implements IFieldDeleteSnapshotSink {
   constructor(
     private readonly metaDb: Kysely<IV2FieldDeleteCompatDb>,
-    private readonly v2ContainerService: V2ContainerService
+    private readonly v2ContainerService: V2ContainerService,
+    private readonly undoHoldSeconds = 0
   ) {}
+
+  /**
+   * Without an end to the undo history there is no telling when a row out of the trash has served
+   * its last undo. The undo entry then carries the values, as while copies are not written.
+   */
+  get storesRecordValues(): boolean {
+    return fieldTrashRecordWritesEnabled() && this.undoHoldSeconds > 0;
+  }
 
   async hasCompletedReplay(
     context: IExecutionContext,
@@ -538,7 +755,35 @@ export class V2FieldDeleteSnapshotSink implements IFieldDeleteSnapshotSink {
       context,
       'data'
     );
-    return ok(await hasReplaySnapshot(db, tableId, trashId, operationId));
+    const fieldIds = await replaySnapshotFieldIds(db, tableId, trashId, operationId);
+    if (!fieldIds) return ok(false);
+    // An undo in another window may have brought a field back since, column and all. The
+    // delete then has to run again; only a field still without its column waits for metadata.
+    return ok(!(await this.hasFieldColumns(context, db, tableId, fieldIds)));
+  }
+
+  private async hasFieldColumns(
+    context: IExecutionContext,
+    db: Kysely<IV2FieldDeleteCompatDb>,
+    tableId: string,
+    fieldIds: ReadonlyArray<string>
+  ): Promise<boolean> {
+    if (!fieldIds.length) return false;
+    const live = await resolvePostgresDbOrTx(this.metaDb, context, 'meta')
+      .selectFrom('field')
+      .innerJoin('table_meta', 'table_meta.id', 'field.table_id')
+      .select(['field.db_field_name as column', 'table_meta.db_table_name as dbTableName'])
+      .where('field.table_id', '=', tableId)
+      .where('field.id', 'in', [...fieldIds])
+      .where('field.deleted_time', 'is', null)
+      .execute();
+    if (!live.length) return false;
+    const present = await existingColumns(
+      db,
+      live[0]!.dbTableName,
+      live.map(({ column }) => column)
+    );
+    return present.size > 0;
   }
 
   async prepare(
@@ -563,6 +808,10 @@ export class V2FieldDeleteSnapshotSink implements IFieldDeleteSnapshotSink {
         userId: context.actorId.toString(),
         operationId: input.trashId ?? generateOperationId(),
         replayOperationId: input.trashId ? context.undoRedo?.operationId : undefined,
+        copyRecordValues: input.copyRecordValues,
+        undoReadsTrash: input.undoReadsTrash,
+        // The undo entry of the first delete keeps the expiry it got then.
+        undoHoldSeconds: Math.max(this.undoHoldSeconds, input.undoHoldSeconds ?? 0),
         snapshots: [...input.snapshots],
         referencesByFieldId: getReferencesByFieldId(references),
       })
@@ -575,14 +824,21 @@ export class V2FieldDeleteSnapshotSink implements IFieldDeleteSnapshotSink {
 export class V2FieldDeleteCompatService implements IV2ProjectionRegistrar {
   private readonly logger = new Logger(V2FieldDeleteCompatService.name);
 
-  constructor(private readonly v2ContainerService: V2ContainerService) {}
+  constructor(
+    private readonly v2ContainerService: V2ContainerService,
+    @ThresholdConfig() private readonly thresholdConfig: IThresholdConfig
+  ) {}
 
   registerProjections(container: DependencyContainer): void {
     this.logger.debug('Registering V2 field delete compatibility projections');
     const metaDb = container.resolve<Kysely<IV2FieldDeleteCompatDb>>(v2MetaDbTokens.db);
     container.registerInstance(
       v2CoreTokens.fieldDeleteSnapshotSink,
-      new V2FieldDeleteSnapshotSink(metaDb, this.v2ContainerService)
+      new V2FieldDeleteSnapshotSink(
+        metaDb,
+        this.v2ContainerService,
+        fieldTrashUndoHoldSeconds(this.thresholdConfig.undoExpirationTime)
+      )
     );
   }
 }

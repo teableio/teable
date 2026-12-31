@@ -1179,6 +1179,7 @@
       "deleted": "空间已被删除",
       "cannotOperate": "无法操作此空间，请确认空间中有组织成员担任空间管理员",
       "notBelongToOrg": "此空间不属于该组织",
+      "belongsToOtherOrg": "此空间已归入其他组织，请先由该组织移除",
       "invalidSpaceIds": "空间 ID 无效：{{spaceIds}}",
       "freeOwnedSpaceLimitExceeded": "你已达到可拥有的免费空间数量上限（{{max}}），请升级现有空间或删除一个免费空间后再创建新空间。",
       "freeOwnedSpaceLimitExceededOther": "{{name}} 已达到可拥有的免费空间数量上限（{{max}}）。",
@@ -1524,6 +1525,7 @@
       "modelNotSet": "AI 模型未设置",
       "unsupportedFileType": "不支持的文件类型 {{mimetype}}",
       "attachmentDownloadFailed": "附件下载失败：{{reason}}",
+      "wordDocumentTooLarge": "Word 文档解压后过大，无法读取。请拆分成更小的文件，或另存为 PDF。",
       "unsupportedModelType": "不支持的模型类型",
       "embeddingModelNotSet": "嵌入模型未设置",
       "validateActionFailed": "验证字段AI操作失败",
@@ -1849,7 +1851,8 @@
     "undoRedo": {
       "inProgress": "撤销或重做仍在进行中，请稍候再试。",
       "busy": "撤销和重做暂时繁忙，请稍后重试。",
-      "unsupportedCommandVersion": "该操作由旧版本记录，无法再撤销或重做。"
+      "unsupportedCommandVersion": "该操作由旧版本记录，无法再撤销或重做。",
+      "fieldTrashValuesMissing": "该字段的数据已不在回收站中，无法撤销这次删除。"
     },
     "tableQueryOps": {
       "tableTaskConflict": "该表已有进行中的索引任务（{{taskId}}），请等待完成后重试。"

@@ -162,7 +162,7 @@ describe('LinkField', () => {
     expect(lookupResult.isErr()).toBe(true);
   });
 
-  it('resolves symmetric and visible fields from foreign table', () => {
+  it('resolves the symmetric field from the foreign table, and needs no field it lists', () => {
     const baseIdResult = createBaseId('p');
     const tableIdResult = createTableId('q');
     const tableNameResult = TableName.create('Foreign');
@@ -171,7 +171,6 @@ describe('LinkField', () => {
     const symmetricFieldIdResult = createFieldId('s');
     const symmetricFieldNameResult = FieldName.create('Symmetric');
     const visibleFieldIdResult = createFieldId('t');
-    const visibleFieldNameResult = FieldName.create('Visible');
     const linkFieldIdResult = createFieldId('u');
     const linkFieldNameResult = FieldName.create('Link');
 
@@ -184,7 +183,6 @@ describe('LinkField', () => {
       symmetricFieldIdResult,
       symmetricFieldNameResult,
       visibleFieldIdResult,
-      visibleFieldNameResult,
       linkFieldIdResult,
       linkFieldNameResult,
     ].forEach((r) => r._unsafeUnwrap());
@@ -196,7 +194,6 @@ describe('LinkField', () => {
     symmetricFieldIdResult._unsafeUnwrap();
     symmetricFieldNameResult._unsafeUnwrap();
     visibleFieldIdResult._unsafeUnwrap();
-    visibleFieldNameResult._unsafeUnwrap();
     linkFieldIdResult._unsafeUnwrap();
     linkFieldNameResult._unsafeUnwrap();
 
@@ -215,12 +212,6 @@ describe('LinkField', () => {
       .singleLineText()
       .withId(symmetricFieldIdResult._unsafeUnwrap())
       .withName(symmetricFieldNameResult._unsafeUnwrap())
-      .done();
-    tableBuilder
-      .field()
-      .singleLineText()
-      .withId(visibleFieldIdResult._unsafeUnwrap())
-      .withName(visibleFieldNameResult._unsafeUnwrap())
       .done();
     tableBuilder.view().defaultGrid().done();
     const foreignTableResult = tableBuilder.build();
@@ -259,18 +250,8 @@ describe('LinkField', () => {
       symmetricFieldResult._unsafeUnwrap()?.id().equals(symmetricFieldIdResult._unsafeUnwrap())
     ).toBe(true);
 
-    const visibleFieldsResult = linkField.visibleFields(foreignTable);
-    visibleFieldsResult._unsafeUnwrap();
-
-    expect(visibleFieldsResult._unsafeUnwrap()?.length).toBe(2);
-    if (visibleFieldsResult._unsafeUnwrap()) {
-      expect(
-        visibleFieldsResult._unsafeUnwrap()?.[0].id().equals(lookupFieldIdResult._unsafeUnwrap())
-      ).toBe(true);
-      expect(
-        visibleFieldsResult._unsafeUnwrap()?.[1].id().equals(visibleFieldIdResult._unsafeUnwrap())
-      ).toBe(true);
-    }
+    const table = foreignTableResult._unsafeUnwrap();
+    linkField.validateForeignTables({ hostTable: table, foreignTables: [table] })._unsafeUnwrap();
   });
 
   it('exposes config and meta values', () => {

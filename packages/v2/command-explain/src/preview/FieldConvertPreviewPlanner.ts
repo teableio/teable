@@ -87,6 +87,9 @@ export class FieldConvertPreviewPlanner implements IPreviewPlanner<unknown> {
                   reason: 'filled-cell aggregation did not return evidence for the target field',
                 }
               : exact(facts.affectedCellCount, 'cells'),
+          ...(facts.clearedCellCount
+            ? { clearedCells: exact(facts.clearedCellCount, 'cells') }
+            : {}),
         },
       });
     }

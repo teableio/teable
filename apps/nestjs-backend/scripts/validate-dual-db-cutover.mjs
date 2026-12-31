@@ -10,6 +10,7 @@ const DATA_PLANE_TABLES = [
   'computed_update_pause_scope',
   'record_history',
   'table_trash',
+  'field_trash_record',
   'record_trash',
   '__undo_log',
   '__auto_number_counter',

@@ -365,12 +365,14 @@ export class BaseDataDbMoveService {
             seeds: boolean;
             members: boolean;
             counters: boolean;
+            fieldValues: boolean;
           }>(
-            'SELECT to_regclass($1::text) IS NOT NULL AS seeds, to_regclass($2::text) IS NOT NULL AS members, to_regclass($3::text) IS NOT NULL AS counters',
+            'SELECT to_regclass($1::text) IS NOT NULL AS seeds, to_regclass($2::text) IS NOT NULL AS members, to_regclass($3::text) IS NOT NULL AS counters, to_regclass($4::text) IS NOT NULL AS "fieldValues"',
             [
               schema + '.computed_update_dead_letter_seed',
               schema + '.record_trash_member',
               schema + '.__auto_number_counter',
+              schema + '.field_trash_record',
             ]
           );
           return result.rows[0];
@@ -396,6 +398,7 @@ export class BaseDataDbMoveService {
         tableIds: inventory.tableIds,
         sourceHasDeadLetterSeed: available?.seeds === true,
         sourceHasRecordTrashMember: available?.members === true,
+        sourceHasFieldTrashRecord: available?.fieldValues === true,
         sourceHasAutoNumberCounter:
           available?.counters === true && targetAvailable?.counters === true,
         includePauseScopes: true,

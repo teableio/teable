@@ -230,6 +230,19 @@ describePg('query-owned metadata admission (PostgreSQL)', () => {
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
 
+  it('matches a collaborator by the type of the principal as well as its id', async () => {
+    const outsider = { actorId: 'usr-outsider', departmentIds: ['usr-member', 'usr-space'] };
+    await expect(admitDataQueryResource(metaDb, 'bse-one', outsider)).rejects.toBeInstanceOf(
+      ForbiddenException
+    );
+    await expect(
+      admitDataQueryResource(metaDb, 'bse-one', { ...outsider, accessTokenId: 'oauth-no-resource' })
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      admitDataQueryResource(metaDb, 'bse-one', { actorId: 'dep-parent', departmentIds: [] })
+    ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
   it('loads routing state in the admission statement and drops stale default-mode connection details', async () => {
     await sql`insert into ${sql.id(schema, 'data_db_connection')} values
       ('dcn-one', 'ready', 'encrypted-url-fixture', 'tenant_internal', 'fingerprint', null, null)`.execute(

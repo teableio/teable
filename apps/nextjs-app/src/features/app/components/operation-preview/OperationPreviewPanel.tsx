@@ -118,13 +118,18 @@ const consequenceQuantityLabels = {
   fields: 'affectedFields',
   views: 'affectedViews',
   cells: 'affectedCells',
+  clearedCells: 'clearedCells',
   linkChanges: 'affectedLinkChanges',
 } as const;
 
 const ConsequenceDetails = ({ consequence }: { consequence: ConsequenceSummary }) => {
   const { t } = useTranslation('common');
   const hasMeasure = Boolean(
-    consequence.fields || consequence.views || consequence.cells || consequence.linkChanges
+    consequence.fields ||
+    consequence.views ||
+    consequence.cells ||
+    consequence.clearedCells ||
+    consequence.linkChanges
   );
   return (
     <li className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-x-4 gap-y-1 py-2">
@@ -135,7 +140,7 @@ const ConsequenceDetails = ({ consequence }: { consequence: ConsequenceSummary }
             {t('operationPreview.inTables', { names: consequence.tables.join(', ') })}
           </p>
         ) : null}
-        {(['fields', 'views', 'cells', 'linkChanges'] as const).map((label) => {
+        {(['fields', 'views', 'cells', 'clearedCells', 'linkChanges'] as const).map((label) => {
           const measure = consequence[label];
           if (
             !measure ||
@@ -146,7 +151,10 @@ const ConsequenceDetails = ({ consequence }: { consequence: ConsequenceSummary }
           )
             return null;
           return (
-            <p key={label} className="text-muted-foreground">
+            <p
+              key={label}
+              className={label === 'clearedCells' ? 'text-destructive' : 'text-muted-foreground'}
+            >
               {t(`operationPreview.${consequenceQuantityLabels[label]}`)}{' '}
               <span className="tabular-nums">
                 <Quantity measure={measure} />

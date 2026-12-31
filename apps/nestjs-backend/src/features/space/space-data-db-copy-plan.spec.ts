@@ -486,10 +486,12 @@ describe('space data DB copy plan', () => {
       baseIds: ['base'],
       tableIds: ['table'],
       sourceHasRecordTrashMember: false,
+      sourceHasFieldTrashRecord: false,
       sourceHasAutoNumberCounter: false,
     });
     expect(plans.some(({ table }) => table === 'table_trash')).toBe(true);
     expect(plans.some(({ table }) => table === 'record_trash_member')).toBe(false);
+    expect(plans.some(({ table }) => table === 'field_trash_record')).toBe(false);
     expect(plans.some(({ table }) => table === '__auto_number_counter')).toBe(false);
   });
 
@@ -508,6 +510,7 @@ describe('space data DB copy plan', () => {
       'record_history',
       'table_trash',
       'record_trash_member',
+      'field_trash_record',
       'record_trash_action',
       'record_trash_receipt',
       'record_trash',
@@ -670,6 +673,7 @@ describe('space data DB copy plan', () => {
       'record_history',
       'table_trash',
       'record_trash_member',
+      'field_trash_record',
       'record_trash_action',
       'record_trash_receipt',
       'record_trash',

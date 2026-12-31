@@ -3,6 +3,7 @@
 import {
   DateTimeFormatting,
   FieldType,
+  TimeFormatting,
   type ConditionalLookupField,
   type LookupField,
   type Field,
@@ -308,6 +309,16 @@ export class FormulaSqlPgExpressionBuilder {
 
   protected interpretTimestampInFormulaTimeZone(valueSql: string): string {
     return this.budget.sql`(${valueSql})::timestamp AT TIME ZONE ${this.formulaTimeZoneSql()}`;
+  }
+
+  protected isLocalDatetimeText(textSql: string): string {
+    // A trailing -DD belongs to the date. For local clock text, require the
+    // clock to follow the date directly, with no intervening or trailing zone.
+    const dateOnly = this.budget
+      .sql`(${textSql} ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$')`;
+    const localClock = this.budget
+      .sql`(${textSql} ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')`;
+    return this.budget.sql`(${dateOnly} OR ${localClock})`;
   }
 
   public applyUnaryOp(kind: 'minus' | 'not', operand: SqlExpr): SqlExpr {
@@ -1515,7 +1526,6 @@ export class FormulaSqlPgExpressionBuilder {
     const textValue = this.coerceToString(base);
     const valueSql = this.withValueAlias(textValue.valueSql, (ref) => {
       const textSql = this.budget.sql`(${ref})::text`;
-      const trimmedTextSql = this.budget.sql`BTRIM(${textSql})`;
       const validTimestamptz = this.typeValidation.isValidForType(
         textSql,
         'timestamptz',
@@ -1526,14 +1536,9 @@ export class FormulaSqlPgExpressionBuilder {
         'timestamp',
         this.budget
       );
-      const hasClockTime = this.budget.sql`(${trimmedTextSql} ~ '[ T][0-9]{1,2}:[0-9]{2}')`;
-      const hasExplicitTimeZone = this.budget
-        .sql`(${trimmedTextSql} ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')`;
-      const shouldInterpretAsLocal = this.budget
-        .sql`(${hasClockTime} AND NOT ${hasExplicitTimeZone})`;
       return this.budget.sql`(CASE
         WHEN ${ref} IS NULL THEN NULL::timestamptz
-        WHEN ${validTimestampNoTz} AND ${shouldInterpretAsLocal} THEN ${this.interpretTimestampInFormulaTimeZone(textSql)}
+        WHEN ${validTimestampNoTz} AND ${this.isLocalDatetimeText(textSql)} THEN ${this.interpretTimestampInFormulaTimeZone(textSql)}
         WHEN ${validTimestamptz} THEN (${textSql})::timestamptz
         WHEN ${validTimestampNoTz} THEN ${this.interpretTimestampInFormulaTimeZone(textSql)}
         ELSE NULL::timestamptz
@@ -1652,8 +1657,8 @@ export class FormulaSqlPgExpressionBuilder {
   protected buildLooseDatetimeComparison(left: SqlExpr, right: SqlExpr, operator: string): string {
     const leftText = this.coerceToString(left);
     const rightText = this.coerceToString(right);
-    const leftDatetime = this.buildLooseDatetimeCast(leftText.valueSql);
-    const rightDatetime = this.buildLooseDatetimeCast(rightText.valueSql);
+    const leftDatetime = this.buildLooseDatetimeCast(left, leftText.valueSql);
+    const rightDatetime = this.buildLooseDatetimeCast(right, rightText.valueSql);
     const datetimeCondition = this.budget
       .sql`(${leftDatetime.castableSql} AND ${rightDatetime.castableSql})`;
     const emptyText = sqlStringLiteral('', this.budget);
@@ -1734,7 +1739,24 @@ export class FormulaSqlPgExpressionBuilder {
     return { valueSql: valueExpr, castableSql: castableExpr, invalidSql: invalidExpr };
   }
 
-  protected buildLooseDatetimeCast(valueSql: string): { valueSql: string; castableSql: string } {
+  protected buildLooseDatetimeCast(
+    expr: SqlExpr,
+    valueSql: string
+  ): { valueSql: string; castableSql: string } {
+    if (expr.valueType === 'datetime') {
+      const instant = this.coerceToDatetime(expr).valueSql;
+      const formatting = this.resolveDateTimeFormatting(expr.field);
+      // Compare visible calendar days in the formula zone. Truncating minutes
+      // in UTC keeps the two occurrences of a repeated local hour distinct.
+      let comparable = instant;
+      if (formatting) {
+        comparable =
+          formatting.time() === TimeFormatting.None
+            ? this.budget.sql`DATE_TRUNC('day', ${instant}, ${this.formulaTimeZoneSql()})`
+            : this.budget.sql`DATE_TRUNC('minute', ${instant}, 'UTC')`;
+      }
+      return { valueSql: comparable, castableSql: this.budget.sql`(${instant} IS NOT NULL)` };
+    }
     const valueExpr = this.withValueAlias(valueSql, (ref) => {
       const textSql = this.budget.sql`(${ref})::text`;
       const validTimestamp = this.typeValidation.isValidForType(
@@ -1748,6 +1770,7 @@ export class FormulaSqlPgExpressionBuilder {
         this.budget
       );
       return this.budget.sql`(CASE
+        WHEN ${validTimestampNoTz} AND ${this.isLocalDatetimeText(textSql)} THEN ${this.interpretTimestampInFormulaTimeZone(textSql)}
         WHEN ${validTimestamp} THEN (${textSql})::timestamptz
         WHEN ${validTimestampNoTz} THEN ${this.interpretTimestampInFormulaTimeZone(textSql)}
         ELSE NULL

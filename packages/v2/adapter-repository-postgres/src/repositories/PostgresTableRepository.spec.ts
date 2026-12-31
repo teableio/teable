@@ -88,6 +88,7 @@ type StartedPostgreSqlContainer = Awaited<ReturnType<PostgreSqlContainer['start'
 
 import { registerV2PostgresStateAdapter } from '../di/register';
 import { convertNameToValidCharacter, joinDbTableName } from '../naming';
+import { prepareFieldColumnNames } from './fieldColumnNames';
 
 // This suite isolates metadata persistence. Formula admission is exercised with the real
 // compiler and schema repositories in FormulaAdmission.pglite.spec.ts.
@@ -309,6 +310,55 @@ describe('PostgresTableRepository (pg)', () => {
   afterAll(async () => {
     await pgContainer.stop();
   });
+
+  it.each(['search_path', 'withSchema'])(
+    'T16749: resolves unqualified storage via %s',
+    async (mode) => {
+      const db = await createPgDb(pgContainer.getConnectionUri());
+      const context = {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('system')._unsafeUnwrap(),
+      };
+      const builder = Table.builder()
+        .withBaseId(BaseId.generate()._unsafeUnwrap())
+        .withName(TableName.create('Orders')._unsafeUnwrap())
+        .withDbTableName(DbTableName.rehydrate('Order as Rows')._unsafeUnwrap());
+      builder
+        .field()
+        .singleLineText()
+        .withName(FieldName.create('Title')._unsafeUnwrap())
+        .primary()
+        .done();
+      builder.field().singleLineText().withName(FieldName.create('Notes')._unsafeUnwrap()).done();
+      builder.view().defaultGrid().done();
+      const table = builder.build()._unsafeUnwrap();
+      const notes = table.getFields()[1]!;
+      try {
+        await db.transaction().execute(async (tx) => {
+          await sql`CREATE SCHEMA "DataSpace"`.execute(tx);
+          await sql`CREATE TABLE "DataSpace"."Order as Rows" ("Notes" text)`.execute(tx);
+          await sql`CREATE TABLE public."Order as Rows" ("Notes_2" text)`.execute(tx);
+          if (mode === 'search_path') {
+            await sql`SET LOCAL search_path TO "DataSpace", public`.execute(tx);
+          }
+          const data = mode === 'withSchema' ? tx.withSchema('DataSpace') : tx;
+          (
+            await prepareFieldColumnNames(data, context, table, TableAddFieldSpec.create(notes))
+          )._unsafeUnwrap();
+          expect(
+            notes
+              .dbFieldName()
+              .andThen((name) => name.value())
+              ._unsafeUnwrap()
+          ).toBe('Notes_2');
+          await sql`DROP TABLE public."Order as Rows", "DataSpace"."Order as Rows"`.execute(tx);
+          await sql`DROP SCHEMA "DataSpace"`.execute(tx);
+        });
+      } finally {
+        await db.destroy();
+      }
+    }
+  );
 
   it('refuses a table name another table or a link junction already stores rows in', async () => {
     const c = createRepositoryContainer();

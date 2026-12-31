@@ -49,12 +49,10 @@ overrides:
   protobufjs: ^7.6.6
   shell-quote: ^1.11.0
   katex: ^0.18.2
-  '@storybook/builder-webpack5>webpack-dev-middleware': ^7.4.6
   rollup-plugin-terser>serialize-javascript: ^7.1.4
   rollup-plugin-postcss>cssnano: ^7.1.9
   sockjs>uuid: ^11.1.1
   istanbul-lib-processinfo>uuid: ^11.1.1
-  '@storybook/addon-actions>uuid': ^11.1.1
   dockerode>uuid: ^11.1.1
   '@smithy/middleware-retry>uuid': ^11.1.1
   tailwindcss>postcss-selector-parser: ^7.2.1
@@ -91,9 +89,9 @@ overrides:
   # @prisma/config 7.10.1 pins effect 3.20.0 (GHSA-7589-6fvf-x4pw). Drop this once Prisma
   # ships a release on effect >= 3.22.1 (its 7.11 dev builds already do).
   '@prisma/config>effect': ^3.22.1
-  'minimatch@9': ^11.0.8
-  'minimatch@10': ^11.0.8
-  'minimatch@11': ^11.0.8
+  'minimatch@9': ^11.0.31
+  'minimatch@10': ^11.0.31
+  'minimatch@11': ^11.0.31
   'terser@5': ^5.51.3
   '@nestjs/platform-express>multer': 2.5.0
 

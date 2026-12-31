@@ -227,6 +227,52 @@ describe('update-field: singleLineText → number conversion', () => {
     await ctx.deleteRecords(tableId, [r1.id, r2.id, r3.id]);
   });
 
+  test('keeps grouped, signed, percent and scientific values during conversion', async () => {
+    const fieldId = createFieldId();
+    await ctx.createField({
+      baseId: ctx.baseId,
+      tableId,
+      field: { type: 'singleLineText', id: fieldId, name: 'Price' },
+    });
+    const values = [
+      '1,250.00',
+      '$45',
+      '-$20',
+      '$1,100',
+      '3.50',
+      '¥45',
+      '-5%',
+      ' 45 ',
+      '1.5E+06',
+      '12abc',
+    ];
+    const ids: string[] = [];
+    for (const value of values) {
+      const record = await ctx.createRecord(tableId, { [fieldId]: value });
+      ids.push(record.id);
+    }
+    await ctx.updateField({
+      tableId,
+      fieldId,
+      field: { type: 'number' },
+    });
+    const records = await ctx.listRecords(tableId);
+    expect(ids.map((id) => records.find((r) => r.id === id)?.fields[fieldId])).toEqual([
+      1250,
+      45,
+      -20,
+      1100,
+      3.5,
+      45,
+      -0.05,
+      45,
+      1500000,
+      null,
+    ]);
+    await ctx.deleteField({ tableId, fieldId });
+    await ctx.deleteRecords(tableId, ids);
+  });
+
   test('should leniently convert currency, trailing digits, and percent text', async () => {
     const fieldId = createFieldId();
     await ctx.createField({

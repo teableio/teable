@@ -650,6 +650,9 @@ describe('FieldUpdateSideEffectService', () => {
     expect(update?.viewId.equals(scenario.viewId)).toBe(true);
     expect(update?.fieldId.equals(scenario.fieldId)).toBe(true);
     expect(updatedMeta[scenario.fieldId.toString()]?.statisticFunc).toBeNull();
+    // The redo of the conversion is recorded from this table.
+    const updatedView = result.value.updatedTable.views()[0]!;
+    expect(updatedView.columnMeta()._unsafeUnwrap().toDto()).toEqual(updatedMeta);
 
     const queryDefaultsSpec = result.value.specs.find(
       (spec): spec is TableUpdateViewQueryDefaultsSpec =>

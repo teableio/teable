@@ -18,6 +18,7 @@ import { TableUpdateFlow } from '../application/services/TableUpdateFlow';
 import {
   toUndoRedoStackAppendContext,
   UndoRedoStackService,
+  type UndoRedoStackEntryInput,
 } from '../application/services/UndoRedoStackService';
 import type { IDomainContext } from '../domain/shared/DomainContext';
 import { domainError, type DomainError } from '../domain/shared/DomainError';
@@ -79,15 +80,18 @@ export class CreateFieldsResult {
   private constructor(
     readonly table: Table,
     readonly fields: ReadonlyArray<Field>,
-    readonly events: ReadonlyArray<IDomainEvent>
+    readonly events: ReadonlyArray<IDomainEvent>,
+    /** Not recorded yet, for a command that has it returned. */
+    readonly undoEntry: UndoRedoStackEntryInput | undefined
   ) {}
 
   static create(
     table: Table,
     fields: ReadonlyArray<Field>,
-    events: ReadonlyArray<IDomainEvent>
+    events: ReadonlyArray<IDomainEvent>,
+    undoEntry?: UndoRedoStackEntryInput
   ): CreateFieldsResult {
-    return new CreateFieldsResult(table, [...fields], [...events]);
+    return new CreateFieldsResult(table, [...fields], [...events], undoEntry);
   }
 }
 
@@ -293,6 +297,7 @@ export class CreateFieldsHandler implements ICommandHandler<
         return err(domainError.unexpected({ message: 'Fields not created' }));
       }
 
+      let undoEntry: UndoRedoStackEntryInput | undefined;
       if (handler.shouldCaptureUndoRedo(context)) {
         const snapshots = yield* await handler.fieldUndoRedoSnapshotService.captureMany(
           context,
@@ -315,13 +320,16 @@ export class CreateFieldsHandler implements ICommandHandler<
           })
         );
 
+        undoEntry = {
+          undoCommand: composeUndoRedoCommands(undoCommands),
+          redoCommand: composeUndoRedoCommands(redoCommands),
+        };
+      }
+      if (undoEntry && !command.returnsUndoEntry) {
         yield* await handler.undoRedoStackService.appendEntry(
           toUndoRedoStackAppendContext(context),
           updateResult.table.id(),
-          {
-            undoCommand: composeUndoRedoCommands(undoCommands),
-            redoCommand: composeUndoRedoCommands(redoCommands),
-          }
+          undoEntry
         );
       }
 
@@ -329,7 +337,8 @@ export class CreateFieldsHandler implements ICommandHandler<
         CreateFieldsResult.create(
           updateResult.table,
           createdFieldsInInputOrder,
-          updateResult.events
+          updateResult.events,
+          command.returnsUndoEntry ? undoEntry : undefined
         )
       );
     });
