@@ -27,6 +27,7 @@ export const UndoRedoButtons = () => {
               className="shrink-0 p-0"
               size={'icon-xs'}
               variant={'ghost'}
+              aria-label={t('sdk:undoRedo.undo')}
               disabled={!permission['record|update']}
               onClick={undo}
             >
@@ -47,6 +48,7 @@ export const UndoRedoButtons = () => {
               className="shrink-0 p-0"
               size={'icon-xs'}
               variant={'ghost'}
+              aria-label={t('sdk:undoRedo.redo')}
               disabled={!permission['record|update']}
               onClick={redo}
             >

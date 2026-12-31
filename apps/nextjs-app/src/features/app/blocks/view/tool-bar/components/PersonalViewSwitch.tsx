@@ -1,6 +1,8 @@
 import { useTablePermission, usePersonalView, useView } from '@teable/sdk/hooks';
 import { ConfirmDialog } from '@teable/ui-lib/base';
 import {
+  cn,
+  Label,
   Switch,
   Tooltip,
   TooltipContent,
@@ -48,7 +50,12 @@ export const PersonalViewSwitch = (props: IPersonalViewSwitchProps) => {
             <div
               className={`${buttonClassName ?? ''} flex h-7 cursor-pointer items-center gap-2 whitespace-nowrap ps-1 text-xs`}
             >
-              <span>{t('table:toolbar.others.personalView.personal')}</span>
+              <Label
+                htmlFor="personal-view-switch"
+                className={cn('cursor-pointer text-xs font-normal', textClassName)}
+              >
+                {t('table:toolbar.others.personalView.personal')}
+              </Label>
               <Switch
                 id="personal-view-switch"
                 checked={Boolean(isPersonalView)}

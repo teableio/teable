@@ -223,7 +223,12 @@ export const ExpandViewList = ({
         trigger(open)
       ) : (
         <PopoverTrigger asChild>
-          <Button className="shrink-0" size="icon-xs" variant="ghost">
+          <Button
+            className="shrink-0"
+            size="icon-xs"
+            variant="ghost"
+            aria-label={t('table:view.viewList')}
+          >
             <List className="size-4" />
           </Button>
         </PopoverTrigger>

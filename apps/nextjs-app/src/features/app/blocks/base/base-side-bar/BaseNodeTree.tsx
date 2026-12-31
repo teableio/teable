@@ -1037,6 +1037,7 @@ export const BaseNodeTree = (props: IBaseNodeTreeProps) => {
                                   <RowMenuButton
                                     variant="ghost"
                                     size="icon-xs"
+                                    aria-label={`${t('common:actions.more')}: ${name}`}
                                     className={cn('size-4 shrink-0 p-0', ROW_ACTION_CLS)}
                                   >
                                     <MoreHorizontal className="size-full" />
