@@ -103,6 +103,7 @@ describe.each(['public', 'frontier_internal'])('durable actual-value frontier in
   };
   const changes = (recordId: string, oldValue: unknown, newValue: unknown): StepChangeData[] => [
     {
+      baseId: table.baseId(),
       tableId,
       recordChanges: [{ recordId, oldVersion: 1, changes: [{ fieldId, oldValue, newValue }] }],
     },

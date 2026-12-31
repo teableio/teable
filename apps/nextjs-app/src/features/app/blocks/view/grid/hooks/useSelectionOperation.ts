@@ -4,6 +4,7 @@ import { useMutation } from '@tanstack/react-query';
 import {
   FieldType,
   fieldVoSchema,
+  extractFieldIdsFromFilter,
   HttpErrorCode,
   parseClipboardText,
   type HttpError,
@@ -31,6 +32,7 @@ import type {
   IPasteRo,
   IRangesRo,
   ISelectionIdsRo,
+  IShareViewRecordsRo,
   ITemporaryPasteRo,
   ITemporaryPasteVo,
 } from '@teable/openapi';
@@ -48,6 +50,8 @@ import {
   duplicateSelectionStream,
   ensureUndoRedoWindowIdHeader,
   getIdsFromRanges,
+  getShareViewRecordIds,
+  getShareViewVersion,
   IdReturnType,
   pasteById,
   pasteSelectionByIdStream,
@@ -59,10 +63,13 @@ import {
 } from '@teable/openapi';
 import type { CombinedSelection, IRecordIndexMap } from '@teable/sdk';
 import {
+  collectRelevantFieldIds,
   useBaseId,
   useFields,
   useSearch,
   useTableId,
+  useTableListener,
+  resolveRecordOrderBy,
   useView,
   useViewId,
   usePersonalView,
@@ -80,7 +87,12 @@ import {
   UsageLimitTrigger,
   useUsageLimitModalStore,
 } from '@teable/sdk/components/billing/store';
-import { AppContext, ShareViewContext } from '@teable/sdk/context';
+import {
+  AppContext,
+  FieldContext,
+  ShareViewContext,
+  TablePermissionContext,
+} from '@teable/sdk/context';
 import { useConfirm } from '@teable/ui-lib/base';
 import { toast } from '@teable/ui-lib/shadcn/ui/sonner';
 import type { AxiosResponse } from 'axios';
@@ -139,6 +151,71 @@ const handleUsageLimitError = (error: unknown): boolean => {
   return true;
 };
 
+const appendSharedPage = (
+  recordIds: string[],
+  ids: string[],
+  skip: number,
+  overlap: number,
+  recordMap: IRecordIndexMap,
+  assertStableSelection: (stable: boolean) => void
+) => {
+  assertStableSelection(!overlap || ids[0] === recordIds.at(-1));
+  for (let index = overlap; index < ids.length; index++) {
+    const loaded = recordMap[skip + index]?.id;
+    assertStableSelection(!loaded || loaded === ids[index]);
+    recordIds.push(ids[index]);
+  }
+};
+
+// Overlap pages by one ID to catch offset shifts even before a live change arrives.
+const loadSharedRecordIds = async (
+  shareId: string,
+  viewId: string,
+  ranges: [number, number][],
+  rowCount: number | null | undefined,
+  query: IShareViewRecordsRo,
+  recordMap: IRecordIndexMap,
+  hasChanged: () => boolean,
+  changedMessage: string
+) => {
+  const assertStableSelection = (stable: boolean) => {
+    if (!stable) throw new Error(changedMessage);
+  };
+  // Equal page boundaries cannot detect a saved filter, sort or group changing later rows.
+  const paged = ranges.length > 1 || ranges.some(([start, end]) => end - start >= 1000);
+  const version = paged ? await getShareViewVersion(shareId, viewId) : undefined;
+  if (paged) {
+    assertStableSelection(version != null);
+    assertStableSelection(!hasChanged());
+  }
+  const recordIds: string[] = [];
+  for (const [start, end] of ranges) {
+    let next = start;
+    while (next <= end) {
+      const overlap = next === start ? 0 : 1;
+      const skip = next - overlap;
+      // RowCountProvider may still have the previous filter's count. Read the full target.
+      const take = Math.min(1000, end - skip + 1);
+      const {
+        data: { ids },
+      } = await getShareViewRecordIds(shareId, { ...query, skip, take });
+      // A stale count and a concurrent append look identical. Never silently switch
+      // between overwriting and inserting when the observed boundary disagrees.
+      assertStableSelection(rowCount != null && ids.length === Math.min(take, rowCount - skip));
+      assertStableSelection(!hasChanged());
+      appendSharedPage(recordIds, ids, skip, overlap, recordMap, assertStableSelection);
+      next = skip + ids.length;
+      if (ids.length < take) break;
+    }
+  }
+  if (paged) {
+    const current = await getShareViewVersion(shareId, viewId);
+    assertStableSelection(current === version && !hasChanged());
+  }
+  assertStableSelection(new Set(recordIds).size === recordIds.length);
+  return recordIds;
+};
+
 const getPasteContentColumnCount = (content: IPasteByIdRo['content']) => {
   if (Array.isArray(content)) {
     return content.reduce((max, row) => Math.max(max, row.length), 0);
@@ -172,6 +249,33 @@ type PendingPasteSelection = {
 type PasteSelectionRequestOptions = {
   affectedRows: number;
   updateTemporaryData?: (records: ITemporaryPasteVo) => void | Promise<void>;
+};
+
+const readPasteInput = (e: React.ClipboardEvent, selectionRows: number, temporary: boolean) => {
+  const { files, types } = e.clipboardData;
+  const hasHtml = types.includes(ClipboardTypes.html);
+  const hasTextType = types.includes(ClipboardTypes.text);
+  const html = hasHtml ? e.clipboardData.getData(ClipboardTypes.html) : '';
+  const text = hasTextType ? e.clipboardData.getData(ClipboardTypes.text) : '';
+  const htmlRows = hasHtml ? (getCellPasteInfo(e).cellValues?.length ?? 0) : 0;
+  const confirmationRows = Math.max(selectionRows, htmlRows);
+  const contentRows = hasHtml ? htmlRows : parseClipboardText(text).length;
+  const affectedRows = Math.max(selectionRows, contentRows);
+  return {
+    clipboard: {
+      hasTextType,
+      html,
+      text,
+      hasHtml,
+      files: Array.from(files) as unknown as FileList,
+    },
+    confirmationRows,
+    affectedRows,
+    // Temporary rows use their own confirmation flow after preparation.
+    shouldUsePasteStream: shouldUsePasteSelectionStream(
+      temporary ? confirmationRows : affectedRows
+    ),
+  };
 };
 
 const toSelectionIdsRo = (selectionRo: IClearByIdRo | IDeleteByIdRo): ISelectionIdsRo => {
@@ -214,7 +318,11 @@ export const useSelectionOperation = (props?: {
   const baseId = useBaseId();
   const tableId = useTableId();
   const viewId = useViewId();
-  const { shareId: shareViewId } = useContext(ShareViewContext);
+  const {
+    shareId: shareViewId,
+    tableId: shareTableId,
+    view: storedView,
+  } = useContext(ShareViewContext);
   const { shareId } = useShareContext();
   const baseShareId = useContext(AppContext)?.baseShareId;
   // Native fetch skips the axios interceptor. Use the page share, since a nested
@@ -230,10 +338,31 @@ export const useSelectionOperation = (props?: {
   }, [baseShareId, shareId]);
   const fields = useFields();
   const view = useView();
-  const { searchQuery, admission } = useSearch();
+  const { searchQuery, filteringSearchQuery, admission } = useSearch();
   const search = admission?.required ? undefined : searchQuery;
   const { personalViewCommonQuery } = usePersonalView();
   const rowCount = useRowCount();
+  const { recordReadFilter } = useContext(TablePermissionContext);
+  const shareRevision = useRef(0);
+  useTableListener(shareTableId, ['addRecord', 'deleteRecord', 'setRecord'], (action, payload) => {
+    // Missing field information is unknown, and an empty list can mean a row reorder.
+    const changed = payload?.fieldIds;
+    if (action === 'setRecord' && Array.isArray(changed) && changed.length) {
+      const relevant = collectRelevantFieldIds({
+        queryFilter: view?.filter,
+        viewFilter: storedView?.filter ?? undefined,
+        search: filteringSearchQuery,
+        orderBy: view?.sort?.sortObjs,
+        groupBy: view?.group,
+        extraFieldIds: [
+          ...(storedView?.sort?.sortObjs.map(({ fieldId }) => fieldId) ?? []),
+          ...extractFieldIdsFromFilter(recordReadFilter, true),
+        ],
+      });
+      if (relevant && !changed.some((id) => relevant.has(id))) return;
+    }
+    shareRevision.current++;
+  });
 
   // Parameters for retrieving selected records in plugins
   useSyncSelectionStore({
@@ -258,6 +387,15 @@ export const useSelectionOperation = (props?: {
   );
   const deleteStreamAbortRef = useRef<AbortController | null>(null);
   const isMountedRef = useRef(true);
+  // Claim the dialog synchronously, before another clipboard event can start an ID lookup.
+  const activePaste = useRef<'preparing' | PendingPasteSelection | 'running' | null>(null);
+  const preparingPasteToast = useRef<string | number | null>(null);
+  const dismissPreparingPaste = useCallback(() => {
+    if (activePaste.current === 'preparing') activePaste.current = null;
+    if (preparingPasteToast.current == null) return;
+    toast.dismiss(preparingPasteToast.current);
+    preparingPasteToast.current = null;
+  }, []);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -265,8 +403,9 @@ export const useSelectionOperation = (props?: {
       // Do not abort already-confirmed deletes when the user switches tables or
       // leaves the view; only suppress React state updates after unmount.
       isMountedRef.current = false;
+      dismissPreparingPaste();
     };
-  }, []);
+  }, [dismissPreparingPaste]);
   const [deleteProgress, setDeleteProgress] = useState<IDeleteSelectionStreamProgressEvent | null>(
     null
   );
@@ -333,6 +472,8 @@ export const useSelectionOperation = (props?: {
   }, []);
 
   const closePasteProgressDialog = useCallback(() => {
+    if (activePaste.current !== pendingPasteSelection) return;
+    activePaste.current = null;
     setIsPasteProgressOpen(false);
     setPasteProgress(null);
     setPasteSummary(null);
@@ -340,7 +481,7 @@ export const useSelectionOperation = (props?: {
     setPasteProgressStatus(null);
     setPasteDialogMode(null);
     setPendingPasteSelection(null);
-  }, []);
+  }, [pendingPasteSelection]);
 
   const ensureDeleteProgressDialogError = useCallback(
     (message: string) => {
@@ -497,11 +638,14 @@ export const useSelectionOperation = (props?: {
   );
 
   const openPasteConfirmationDialog = useCallback((pasteRo: IPasteByIdRo, totalCount: number) => {
+    if (activePaste.current !== 'preparing') return;
     setPasteProgress(null);
     setPasteSummary(null);
     setPasteErrors([]);
     setPasteProgressStatus(null);
-    setPendingPasteSelection({ pasteRo, totalCount });
+    const pending = { pasteRo, totalCount };
+    activePaste.current = pending;
+    setPendingPasteSelection(pending);
     setPasteDialogMode('confirm');
     setIsPasteProgressOpen(true);
   }, []);
@@ -626,13 +770,15 @@ export const useSelectionOperation = (props?: {
     [fields]
   );
 
+  const isViewShare = Boolean(shareViewId && !baseShareId);
   const getRecordIdsFromLoadedRows = useCallback(
     (ranges: [number, number][], recordMap: IRecordIndexMap) => {
       const recordIds: string[] = [];
       for (const [startRow, endRow] of ranges) {
         for (let rowIndex = startRow; rowIndex <= endRow; rowIndex++) {
           const recordId = recordMap[rowIndex]?.id;
-          if (!recordId && rowCount != null && rowIndex >= rowCount) {
+          // A share must verify its actual end before treating missing rows as inserts.
+          if (!recordId && !isViewShare && rowCount != null && rowIndex >= rowCount) {
             continue;
           }
           if (!recordId) {
@@ -643,7 +789,7 @@ export const useSelectionOperation = (props?: {
       }
       return recordIds;
     },
-    [rowCount]
+    [isViewShare, rowCount]
   );
 
   const getExcludeRecordIdsForAllRowsSelection = useCallback(
@@ -724,13 +870,66 @@ export const useSelectionOperation = (props?: {
     [groupPoints]
   );
 
+  const allFields = useContext(FieldContext)?.fields;
+  const loadShareSelection = useCallback(
+    (rowRanges: [number, number][], recordMap: IRecordIndexMap, cancelOnUnmount = false) => {
+      if (!shareViewId || !viewId || tableId !== shareTableId) {
+        throw new Error('Selection does not belong to the shared table');
+      }
+      const revision = shareRevision.current;
+      const readable = allFields?.length
+        ? new Set(
+            allFields.filter((field) => field.canReadFieldRecord !== false).map(({ id }) => id)
+          )
+        : undefined;
+      return loadSharedRecordIds(
+        shareViewId,
+        viewId,
+        rowRanges,
+        rowCount,
+        {
+          filter: view?.filter,
+          orderBy: resolveRecordOrderBy(
+            view?.sort,
+            storedView?.id === viewId ? storedView?.sort : undefined,
+            readable
+          ),
+          groupBy: view?.group,
+          collapsedGroupIds,
+          search: filteringSearchQuery,
+          includeQueryExtra: false,
+        },
+        recordMap,
+        () => (cancelOnUnmount && !isMountedRef.current) || revision !== shareRevision.current,
+        t('table:table.actionTips.sharedRowsChanged')
+      );
+    },
+    [
+      allFields,
+      collapsedGroupIds,
+      filteringSearchQuery,
+      rowCount,
+      shareTableId,
+      shareViewId,
+      storedView,
+      t,
+      tableId,
+      view,
+      viewId,
+    ]
+  );
+
   const buildSelectionRecordIds = useCallback(
     async (
       selection: CombinedSelection,
       ranges: IRangesRo['ranges'],
       recordMap: IRecordIndexMap,
-      options?: { rowRanges?: [number, number][]; allowQueryScope?: boolean }
-    ) => {
+      options?: {
+        rowRanges?: [number, number][];
+        allowQueryScope?: boolean;
+        cancelOnUnmount?: boolean;
+      }
+    ): Promise<IDeleteByIdRo['selection']> => {
       const rowRanges = options?.rowRanges ?? getSelectionRowRanges(selection, ranges);
       const selectedRowCount = rowRanges.reduce(
         (acc, [startRow, endRow]) => acc + endRow - startRow + 1,
@@ -767,6 +966,14 @@ export const useSelectionOperation = (props?: {
         throw new Error('Selected record ids are not loaded yet');
       }
 
+      // The table range endpoint is unavailable to view shares. The share binds its own
+      // view and applies the visitor's current filter and ordering within that scope.
+      if (isViewShare) {
+        return {
+          recordIds: await loadShareSelection(rowRanges, recordMap, options?.cancelOnUnmount),
+        };
+      }
+
       const type = rangeTypes[selection.type];
       const rangesRo = await buildSelectionRequest(
         options?.rowRanges
@@ -793,6 +1000,8 @@ export const useSelectionOperation = (props?: {
       getExcludeRecordIdsForAllRowsSelection,
       getRecordIdsFromLoadedRows,
       getSelectionRowRanges,
+      isViewShare,
+      loadShareSelection,
       rowCount,
       tableId,
     ]
@@ -841,6 +1050,7 @@ export const useSelectionOperation = (props?: {
         includeFieldSelection?: boolean;
         rowRanges?: [number, number][];
         allowQueryScope?: boolean;
+        cancelOnUnmount?: boolean;
       }
     ) => {
       const ranges = selection.serialize();
@@ -859,6 +1069,7 @@ export const useSelectionOperation = (props?: {
       const selectionRecordIds = await buildSelectionRecordIds(selection, ranges, recordMap, {
         rowRanges: options?.rowRanges,
         allowQueryScope: options?.allowQueryScope,
+        cancelOnUnmount: options?.cancelOnUnmount,
       });
 
       return {
@@ -882,13 +1093,14 @@ export const useSelectionOperation = (props?: {
       selection: CombinedSelection,
       recordMap: IRecordIndexMap,
       fieldIds: string[],
-      affectedRows: number
+      { affectedRows, updateTemporaryData }: PasteSelectionRequestOptions
     ) => {
       const rowRanges = getPasteSelectionRowRanges(selection, affectedRows);
       const request = await buildSelectionIdRequest(selection, recordMap, {
         fieldIds,
         rowRanges,
         allowQueryScope: !rowRanges,
+        cancelOnUnmount: !updateTemporaryData && shouldUsePasteSelectionStream(affectedRows),
       });
       const targetRanges =
         rowRanges ?? (selection.type === SelectionRegionType.Rows ? selection.ranges : undefined);
@@ -1162,12 +1374,7 @@ export const useSelectionOperation = (props?: {
         requestPaste: async (content, type, ranges) => {
           const header = [fieldVoSchema.parse(fields.find((f) => f.type === FieldType.Attachment))];
           const pasteRo = {
-            ...(await buildPasteSelectionIdRequest(
-              selection,
-              recordMap,
-              [header[0].id],
-              affectedRows
-            )),
+            ...(await buildPasteSelectionIdRequest(selection, recordMap, [header[0].id], options)),
             content,
             header,
           } as IPasteByIdRo;
@@ -1195,7 +1402,7 @@ export const useSelectionOperation = (props?: {
           }
           const fieldIds = getPasteTargetFieldIds(selection, content);
           const pasteRo = {
-            ...(await buildPasteSelectionIdRequest(selection, recordMap, fieldIds, affectedRows)),
+            ...(await buildPasteSelectionIdRequest(selection, recordMap, fieldIds, options)),
             content,
             header,
           } as IPasteByIdRo;
@@ -1207,8 +1414,8 @@ export const useSelectionOperation = (props?: {
   );
 
   const confirmPasteSelectionIfNeeded = useCallback(
-    async (affectedRows: number, shouldUsePasteStream: boolean) => {
-      if (affectedRows < 10 || shouldUsePasteStream) {
+    async (affectedRows: number) => {
+      if (affectedRows < 10) {
         return true;
       }
 
@@ -1278,15 +1485,7 @@ export const useSelectionOperation = (props?: {
       recordMap: IRecordIndexMap,
       updateTemporaryData?: PasteSelectionRequestOptions['updateTemporaryData']
     ) => {
-      if (!viewId || !tableId) return;
-
-      const { files, types } = e.clipboardData;
-      const hasHtml = types.includes(ClipboardTypes.html);
-      const html = hasHtml ? e.clipboardData.getData(ClipboardTypes.html) : '';
-      const text = types.includes(ClipboardTypes.text)
-        ? e.clipboardData.getData(ClipboardTypes.text)
-        : '';
-      const fileArray = Array.from(files) as unknown as FileList;
+      if (!viewId || !tableId || activePaste.current) return;
 
       if (!selectionIncludesEditableField(selection, fields)) {
         toast.error(t('table:table.actionTips.pasteFailed'), {
@@ -1297,19 +1496,20 @@ export const useSelectionOperation = (props?: {
         return;
       }
 
-      const selectionRows = getEffectRows(selection, rowCount);
-      const htmlRows = hasHtml ? (getCellPasteInfo(e).cellValues?.length ?? 0) : 0;
-      const confirmationRows = Math.max(selectionRows, htmlRows);
-      const contentRows = hasHtml ? htmlRows : parseClipboardText(text).length;
-      const affectedRows = Math.max(selectionRows, contentRows);
-      // Temporary rows use their own confirmation flow after preparation.
-      const shouldUsePasteStream = shouldUsePasteSelectionStream(
-        updateTemporaryData ? confirmationRows : affectedRows
+      const { clipboard, confirmationRows, affectedRows, shouldUsePasteStream } = readPasteInput(
+        e,
+        getEffectRows(selection, rowCount),
+        Boolean(updateTemporaryData)
       );
 
-      const confirmed = await confirmPasteSelectionIfNeeded(confirmationRows, shouldUsePasteStream);
-      if (!confirmed) {
-        return;
+      if (!shouldUsePasteStream && !(await confirmPasteSelectionIfNeeded(confirmationRows))) return;
+
+      const stream = shouldUsePasteStream && !updateTemporaryData;
+      if (stream) activePaste.current = 'preparing';
+      if (stream && isViewShare) {
+        preparingPasteToast.current = toast.loading(
+          t('table:table.actionTips.pasteStream.preparing')
+        );
       }
 
       const toastId = shouldUsePasteStream
@@ -1317,24 +1517,15 @@ export const useSelectionOperation = (props?: {
         : toast.loading(t('table:table.actionTips.pasting'));
 
       try {
-        const skippedUserCount = await performPasteSelection(
-          {
-            hasTextType: types.includes(ClipboardTypes.text),
-            html,
-            text,
-            hasHtml,
-            files: fileArray,
-          },
-          selection,
-          recordMap,
-          {
-            affectedRows,
-            updateTemporaryData,
-          }
-        );
+        const skippedUserCount = await performPasteSelection(clipboard, selection, recordMap, {
+          affectedRows,
+          updateTemporaryData,
+        });
         showPasteSuccess(skippedUserCount, toastId);
       } catch (e) {
-        handlePasteRequestError(e, toastId);
+        if (!stream || isMountedRef.current) handlePasteRequestError(e, toastId);
+      } finally {
+        if (stream) dismissPreparingPaste();
       }
     },
     [
@@ -1343,6 +1534,8 @@ export const useSelectionOperation = (props?: {
       fields,
       rowCount,
       t,
+      isViewShare,
+      dismissPreparingPaste,
       confirmPasteSelectionIfNeeded,
       performPasteSelection,
       showPasteSuccess,
@@ -1391,9 +1584,17 @@ export const useSelectionOperation = (props?: {
 
       const effectRows = getEffectRows(selection, rowCount);
       const effectCells = getEffectCellCount(selection, fields, rowCount);
-      const clearRo = (await buildSelectionIdRequest(selection, recordMap ?? {}, {
-        includeFieldSelection: true,
-      })) as IClearByIdRo;
+      let clearRo: IClearByIdRo;
+      try {
+        clearRo = await buildSelectionIdRequest(selection, recordMap ?? {}, {
+          includeFieldSelection: true,
+        });
+      } catch (error) {
+        toast.error(t('table:table.actionTips.clearFailed'), {
+          description: getHttpErrorMessage(error, t, 'sdk'),
+        });
+        return;
+      }
 
       if (shouldUseClearSelectionStream(selection, rowCount)) {
         openClearConfirmationDialog(clearRo, effectRows);
@@ -1712,11 +1913,12 @@ export const useSelectionOperation = (props?: {
   ]);
 
   const confirmPasteSelection = useCallback(async () => {
-    if (!pendingPasteSelection) {
+    if (!pendingPasteSelection || activePaste.current !== pendingPasteSelection) {
       return;
     }
 
     const { pasteRo, totalCount } = pendingPasteSelection;
+    activePaste.current = 'running';
     setPendingPasteSelection(null);
 
     try {
@@ -1732,6 +1934,8 @@ export const useSelectionOperation = (props?: {
         (error instanceof Error ? error.message : 'Unknown error');
       ensurePasteProgressDialogError(description);
       console.error('Paste error: ', error);
+    } finally {
+      activePaste.current = null;
     }
   }, [ensurePasteProgressDialogError, pendingPasteSelection, runPasteSelectionStream, t]);
 

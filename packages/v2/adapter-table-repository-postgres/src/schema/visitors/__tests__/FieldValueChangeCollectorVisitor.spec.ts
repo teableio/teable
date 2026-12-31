@@ -1,4 +1,5 @@
 import {
+  ActorId,
   ConditionalLookupField,
   ConditionalLookupOptions,
   DbFieldName,
@@ -6,6 +7,7 @@ import {
   FieldName,
   FormulaExpression,
   LinkFieldConfig,
+  LookupField,
   LookupOptions,
   RatingMax,
   RollupExpression,
@@ -28,8 +30,11 @@ import {
   UpdateSingleSelectOptionsSpec,
   UpdateUserMultiplicitySpec,
   UserMultiplicity,
+  buildUpdateFieldSpecs,
   createFormulaField,
   createLongTextField,
+  fieldUpdateSpecRequiresDataRewrite,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { describe, expect, it } from 'vitest';
 
@@ -663,6 +668,97 @@ describe('FieldValueChangeCollectorVisitor', () => {
   // ============ UpdateLookupOptionsSpec ============
 
   describe('visitUpdateLookupOptions', () => {
+    it('replays lookup display edits without rewriting values or backfilling a rename', () => {
+      const options = {
+        linkFieldId: createValidFieldId('link'),
+        lookupFieldId: createValidFieldId('amount'),
+        foreignTableId: `tbl${'a'.repeat(16)}`,
+      };
+      const innerOptions = { formatting: { type: 'decimal', precision: 1 } };
+      const lookup = LookupField.create({
+        id: mkFieldId('lookup'),
+        name: mkFieldName('Amount'),
+        innerField: createNumField('amount', 'Amount', 'amount')._unsafeUnwrap(),
+        lookupOptions: LookupOptions.create(options)._unsafeUnwrap(),
+        innerOptionsPatch: innerOptions,
+      })._unsafeUnwrap();
+      const context = {
+        executionContext: {
+          actorId: ActorId.create('system')._unsafeUnwrap(),
+          operationAttribution: startOperationAttribution(),
+          undoRedo: { mode: 'undo' as const },
+        },
+      };
+      const snapshot = { type: 'lookup', updateMode: 'full' as const, options, innerOptions };
+      const rename = buildUpdateFieldSpecs(
+        lookup,
+        { ...snapshot, name: 'Previous' },
+        context
+      )._unsafeUnwrap();
+      expect(rename).toEqual([expect.any(TableUpdateFieldNameSpec)]);
+
+      const edits = buildUpdateFieldSpecs(
+        lookup,
+        { ...snapshot, innerOptions: { formatting: { type: 'decimal', precision: 4 } } },
+        context
+      )._unsafeUnwrap();
+      expect(edits).toEqual([expect.any(UpdateLookupOptionsSpec)]);
+      expect(edits.some(fieldUpdateSpecRequiresDataRewrite)).toBe(false);
+      const visitor = new FieldValueChangeCollectorVisitor({ undoRedoReplay: true });
+      for (const spec of edits) spec.accept(visitor)._unsafeUnwrap();
+      expect(visitor.selfBackfillFields()).toEqual([]);
+      expect(visitor.valueChangedFields()).toEqual([lookup.id()]);
+      expect(visitor.preservedStoredFields()).toEqual([lookup.id()]);
+    });
+
+    it('backfills a replay that changes just a nested filter conjunction', () => {
+      const fieldId = mkFieldId('filtered');
+      const options = {
+        linkFieldId: createValidFieldId('link'),
+        lookupFieldId: createValidFieldId('amount'),
+        foreignTableId: `tbl${'a'.repeat(16)}`,
+      };
+      const filterSet = ['a', 'b'].map((value) => ({
+        fieldId: createValidFieldId('tag'),
+        operator: 'is',
+        value,
+      }));
+      const innerOptions = { formatting: { type: 'decimal', precision: 1 } };
+      const lookup = LookupField.create({
+        id: fieldId,
+        name: mkFieldName('Filtered'),
+        innerField: createNumField('amount', 'Amount', 'amount')._unsafeUnwrap(),
+        lookupOptions: LookupOptions.create({
+          ...options,
+          filter: { conjunction: 'and', filterSet: [{ conjunction: 'or', filterSet }] },
+        })._unsafeUnwrap(),
+        innerOptionsPatch: innerOptions,
+      })._unsafeUnwrap();
+      const specs = buildUpdateFieldSpecs(
+        lookup,
+        {
+          type: 'lookup',
+          updateMode: 'full',
+          options: {
+            ...options,
+            filter: { conjunction: 'and', filterSet: [{ conjunction: 'and', filterSet }] },
+          },
+          innerOptions,
+        },
+        {
+          executionContext: {
+            actorId: ActorId.create('system')._unsafeUnwrap(),
+            operationAttribution: startOperationAttribution(),
+            undoRedo: { mode: 'redo' },
+          },
+        }
+      )._unsafeUnwrap();
+      expect(specs.some(fieldUpdateSpecRequiresDataRewrite)).toBe(true);
+      const visitor = new FieldValueChangeCollectorVisitor({ undoRedoReplay: true });
+      for (const spec of specs) spec.accept(visitor)._unsafeUnwrap();
+      expect(visitor.selfBackfillFields()).toEqual([fieldId]);
+    });
+
     it('should collect selfBackfillFieldIds and detect dbStorageTypeChange when lookupFieldId changes', () => {
       const fieldId = mkFieldId('lkpA');
       const prevOptions = LookupOptions.create({

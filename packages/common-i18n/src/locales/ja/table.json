@@ -647,6 +647,7 @@
       "pasteSuccessful": "貼り付け成功",
       "pasteSkippedMembers": "利用できないメンバーを {{count}} 人スキップしました",
       "pasteFailed": "貼り付け失敗",
+      "sharedRowsChanged": "共有ビューの行が変更されました。もう一度選択してやり直してください。",
       "pasteNoEditableFields": "選択したフィールドは読み取り専用のため貼り付けできません。",
       "filling": "入力中...",
       "fillSuccessful": "入力成功",

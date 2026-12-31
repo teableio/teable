@@ -1,4 +1,4 @@
-import { FieldId, RecordId, TableId } from '@teable/v2-core';
+import { BaseId, FieldId, RecordId, TableId } from '@teable/v2-core';
 import type { Table } from '@teable/v2-core';
 import { ok, err } from 'neverthrow';
 import { describe, expect, it } from 'vitest';
@@ -34,6 +34,7 @@ describe('buildBeforeImageRecordsFromStepChanges', () => {
   it('converts computed old values into before-image records keyed by DB column', () => {
     const changesByStep: StepChangeData[] = [
       {
+        baseId: BaseId.create(`bse${'a'.repeat(16)}`)._unsafeUnwrap(),
         tableId: tableId.toString(),
         recordChanges: [
           {

@@ -26,6 +26,7 @@ import { omit } from 'lodash';
 import { ClsService } from 'nestjs-cls';
 import { CustomHttpException } from '../../custom.exception';
 import type { IClsStore } from '../../types/cls';
+import { rowNotFoundAs } from '../../utils/row-not-found';
 import StorageAdapter from '../attachments/plugins/adapter';
 import { getPublicFullStorageUrl } from '../attachments/plugins/utils';
 import { AuditScope } from '../audit/audit-scope';
@@ -511,11 +512,13 @@ export class PluginService {
 
   async submitPlugin(id: string) {
     const userId = this.cls.get('user.id');
-    const res = await this.prismaService.plugin.update({
-      where: { id, createdBy: userId },
-      data: { status: PluginStatus.Reviewing },
-      select: { name: true },
-    });
+    const res = await this.prismaService.plugin
+      .update({
+        where: { id, createdBy: userId },
+        data: { status: PluginStatus.Reviewing },
+        select: { name: true },
+      })
+      .catch(rowNotFoundAs(() => this.pluginNotFoundException()));
     await this.audit.emitAtomic({
       action: 'plugin.submit',
       resourceId: id,

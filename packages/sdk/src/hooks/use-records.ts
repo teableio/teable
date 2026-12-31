@@ -24,6 +24,21 @@ import { useTableId } from './use-table-id';
 import { useView } from './use-view';
 import { useViewId } from './use-view-id';
 
+// Keep coordinate-based selection reads and the live grid on the same tie-breakers.
+export const resolveRecordOrderBy = (
+  viewSort: ISort | undefined,
+  shareViewSort: ISort | undefined,
+  readableFieldIds: ReadonlySet<string> | undefined,
+  orderBy?: IGetRecordsRo['orderBy']
+) => {
+  const visitor = stripSortByReadableFieldIds(viewSort, readableFieldIds);
+  const stored = stripSortByReadableFieldIds(shareViewSort, readableFieldIds);
+  return mergeWithDefaultSort(
+    stored ? JSON.stringify(stored) : undefined,
+    mergeWithDefaultSort(visitor ? JSON.stringify(visitor) : undefined, orderBy)
+  );
+};
+
 export const useRecords = (
   query?: IGetRecordsRo,
   initData?: IRecord[],
@@ -117,8 +132,6 @@ export const useRecords = (
     // can tell which fields the subscription depends on. viewId still rides
     // along: the server reads it for the view's manual row order, permission
     // wrapping and hidden-field exclusion, which cannot be inlined
-    const inlinedViewSort = stripSortByReadableFieldIds(viewSort, readableFieldIds);
-    const inlinedShareViewSort = stripSortByReadableFieldIds(shareViewSort, readableFieldIds);
     return {
       ...base,
       ignoreViewQuery: true,
@@ -126,13 +139,7 @@ export const useRecords = (
         shareViewFilter ? JSON.stringify(shareViewFilter) : undefined,
         mergeWithDefaultFilter(viewFilter ? JSON.stringify(viewFilter) : undefined, query?.filter)
       ),
-      orderBy: mergeWithDefaultSort(
-        inlinedShareViewSort ? JSON.stringify(inlinedShareViewSort) : undefined,
-        mergeWithDefaultSort(
-          inlinedViewSort ? JSON.stringify(inlinedViewSort) : undefined,
-          query?.orderBy
-        )
-      ),
+      orderBy: resolveRecordOrderBy(viewSort, shareViewSort, readableFieldIds, query?.orderBy),
       // search still uses view-visible fields server-side (searchFieldScope).
       // this projection is the subscribe snapshot allow-list, not the viewport.
       projection:

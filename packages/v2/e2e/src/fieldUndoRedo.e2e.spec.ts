@@ -1,15 +1,18 @@
 import {
   ActorId,
+  CellValueType,
   CreateFieldCommand,
   CreateRecordCommand,
   DeleteFieldCommand,
   DuplicateFieldCommand,
   FieldId,
+  FormulaField,
   type DuplicateFieldResult,
   type ICommandBus,
   RedoCommand,
   UndoCommand,
   UpdateFieldCommand,
+  UpdateRecordCommand,
   v2CoreTokens,
   startOperationAttribution,
 } from '@teable/v2-core';
@@ -330,6 +333,203 @@ describe('v2 field undo/redo (e2e)', () => {
     duplicatedRecord = (await ctx.listRecords(tableId)).find((item) => item.id === record.id);
     expect(duplicatedRecord?.fields[duplicatedFieldId]).toBe(8);
   });
+
+  it.each([
+    ['number', 'singleLineText'],
+    ['number', 'checkbox'],
+    ['number', 'date'],
+    ['date', 'singleLineText'],
+    ['date', 'number'],
+  ] as const)(
+    'T16508 replays computed fields after %s -> %s',
+    async (from: 'number' | 'date', to: 'singleLineText' | 'checkbox' | 'date' | 'number') => {
+      const id = () => FieldId.generate()._unsafeUnwrap().toString();
+      const sourceId = id();
+      const label = id();
+      const note = id();
+      const alternate = id();
+      const source = await ctx.createTable({
+        baseId: ctx.baseId,
+        name: 'Source ' + sourceId,
+        fields: [
+          { type: 'singleLineText', id: label, name: 'Label', isPrimary: true },
+          { type: from, id: sourceId, name: 'Source' },
+          { type: 'singleLineText', id: note, name: 'Note' },
+          { type: from, id: alternate, name: 'Alternate' },
+        ],
+        views: [{ type: 'grid' }],
+      });
+      const row = await ctx.createRecord(source.id, {
+        [label]: 'item',
+        [note]: 'original',
+        [sourceId]: from === 'number' ? 42 : '2025-01-02T00:00:00.000Z',
+      });
+      const linkFieldId = id();
+      const host = await ctx.createTable({
+        baseId: ctx.baseId,
+        name: 'Host ' + sourceId,
+        fields: [
+          { type: 'singleLineText', name: 'Name', isPrimary: true },
+          {
+            type: 'link',
+            id: linkFieldId,
+            name: 'Link',
+            options: { relationship: 'manyMany', foreignTableId: source.id, lookupFieldId: label },
+          },
+        ],
+        views: [{ type: 'grid' }],
+      });
+      await ctx.createRecord(host.id, { [linkFieldId]: [{ id: row.id }] });
+      const target = { foreignTableId: source.id, lookupFieldId: sourceId };
+      const linked = { ...target, linkFieldId };
+      const conditional = {
+        ...target,
+        condition: {
+          filter: {
+            conjunction: 'and' as const,
+            filterSet: [{ fieldId: label, operator: 'is' as const, value: 'item' }],
+          },
+        },
+      };
+      const options = { expression: 'max({values})' };
+      const definitions = [
+        { type: 'formula', options: { expression: '{' + sourceId + '}' } },
+        { type: 'lookup', options: linked },
+        { type: 'conditionalLookup', options: conditional },
+        { type: 'rollup', options, config: linked },
+        { type: 'conditionalRollup', options, config: conditional },
+      ] as const;
+      const windowId = 'undo-' + sourceId;
+      const a = buildContext(windowId);
+      const b = buildContext('convert-' + sourceId);
+      const edit = UpdateRecordCommand.create({
+        tableId: source.id,
+        recordId: row.id,
+        fields: { [note]: 'edited' },
+        fieldKeyType: 'id',
+      })._unsafeUnwrap();
+      (await commandBus.execute(a, edit))._unsafeUnwrap();
+      const cases = [];
+      for (const definition of definitions) {
+        const tableId = definition.type === 'formula' ? source.id : host.id;
+        const control = id();
+        const deleted = id();
+        const renamed = id();
+        for (const fieldId of [control, deleted, renamed]) {
+          await ctx.createField({
+            baseId: ctx.baseId,
+            tableId,
+            field: { ...definition, id: fieldId, name: fieldId },
+          });
+        }
+        const remove = DeleteFieldCommand.create({
+          baseId: ctx.baseId,
+          tableId,
+          fieldId: deleted,
+        })._unsafeUnwrap();
+        const rename = UpdateFieldCommand.create({
+          tableId,
+          fieldId: renamed,
+          field: { name: 'New ' + renamed },
+        })._unsafeUnwrap();
+        (await commandBus.execute(a, remove))._unsafeUnwrap();
+        (await commandBus.execute(a, rename))._unsafeUnwrap();
+        cases.push({ tableId, control, deleted, renamed, type: definition.type });
+      }
+      const retargeted = id();
+      await ctx.createField({
+        baseId: ctx.baseId,
+        tableId: host.id,
+        field: { type: 'rollup', id: retargeted, name: 'Retargeted', options, config: linked },
+      });
+      const retarget = UpdateFieldCommand.create({
+        tableId: host.id,
+        fieldId: retargeted,
+        field: {
+          type: 'rollup',
+          name: 'Other target',
+          config: { ...linked, lookupFieldId: alternate },
+        },
+      })._unsafeUnwrap();
+      (await commandBus.execute(a, retarget))._unsafeUnwrap();
+      const invalidate = UpdateFieldCommand.create({
+        tableId: source.id,
+        fieldId: alternate,
+        field: { type: 'checkbox' },
+      })._unsafeUnwrap();
+      (await commandBus.execute(b, invalidate))._unsafeUnwrap();
+      expect(
+        (await ctx.getTableById(host.id)).fields.find((field) => field.id === retargeted)?.hasError
+      ).toBe(true);
+      const convert = UpdateFieldCommand.create({
+        tableId: source.id,
+        fieldId: sourceId,
+        field: { type: to },
+      })._unsafeUnwrap();
+      (await commandBus.execute(b, convert))._unsafeUnwrap();
+      const value = {
+        date: '2025-03-04T00:00:00.000Z',
+        number: 73,
+        checkbox: true,
+        singleLineText: 'fresh',
+      }[to];
+      await ctx.updateRecord(source.id, row.id, { [sourceId]: value });
+      await ctx.drainOutbox();
+      const undoTarget = UndoCommand.create({ tableId: host.id, windowId })._unsafeUnwrap();
+      (await commandBus.execute(a, undoTarget))._unsafeUnwrap();
+      for (const { tableId, control, deleted, renamed, type } of cases.reverse()) {
+        const undo = UndoCommand.create({ tableId, windowId })._unsafeUnwrap();
+        (await commandBus.execute(a, undo))._unsafeUnwrap();
+        (await commandBus.execute(a, undo))._unsafeUnwrap();
+        const { fields } = await ctx.getTableById(tableId);
+        const baseline = fields.find((field) => field.id === control)!;
+        for (const fieldId of type === 'rollup'
+          ? [renamed, deleted, retargeted]
+          : [renamed, deleted]) {
+          const restored = fields.find((field) => field.id === fieldId)!;
+          expect(restored.name).toBe(fieldId === retargeted ? 'Retargeted' : fieldId);
+          expect(restored.cellValueType).toBe(baseline.cellValueType);
+          expect(Boolean(restored.hasError)).toBe(Boolean(baseline.hasError));
+          if (type === 'formula') {
+            // Creation materializes the default that a live dependency update can omit.
+            const cellType = CellValueType.create(baseline.cellValueType)._unsafeUnwrap();
+            const formatting = FormulaField.defaultFormatting(cellType)?.toDto();
+            expect({ formatting, ...restored.options }).toEqual({
+              formatting,
+              ...baseline.options,
+            });
+          } else {
+            expect(restored.options).toEqual(baseline.options);
+          }
+        }
+      }
+      await ctx.drainOutbox();
+      const [item] = await ctx.listRecords(source.id);
+      const [linkedRecord] = await ctx.listRecords(host.id);
+      expect(item!.fields[note]).toBe('edited');
+      for (const { tableId, control, deleted, renamed, type } of cases) {
+        const fields = (tableId === source.id ? item : linkedRecord)!.fields;
+        if (type === 'formula' || (type === 'rollup' && (to === 'date' || to === 'number'))) {
+          if (to === 'date')
+            expect(Date.parse(String(fields[control]))).toBe(Date.parse(String(value)));
+          else expect(fields[control]).toEqual(value);
+        }
+        if (type === 'lookup' || type === 'conditionalLookup') {
+          if (to === 'date') {
+            expect(fields[control]).toEqual([expect.any(String)]);
+            const [date] = fields[control] as string[];
+            expect(Date.parse(date!)).toBe(Date.parse(String(value)));
+          } else expect(fields[control]).toEqual([value]);
+        }
+        if (type === 'rollup') expect(fields[retargeted] ?? null).toEqual(fields[control] ?? null);
+        expect(fields[deleted] ?? null).toEqual(fields[control] ?? null);
+        expect(fields[renamed] ?? null).toEqual(fields[control] ?? null);
+      }
+      const undoEdit = UndoCommand.create({ tableId: source.id, windowId })._unsafeUnwrap();
+      (await commandBus.execute(a, undoEdit))._unsafeUnwrap();
+      expect((await ctx.listRecords(source.id))[0]!.fields[note]).toBe('original');
+    }
+  );
 
   it('restores conditional rollup values after undoing a deleted source field', async () => {
     const sourceNameFieldId = FieldId.generate()._unsafeUnwrap().toString();

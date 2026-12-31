@@ -111,7 +111,7 @@ export class OAuthController {
       const message = 'only access token request can use this endpoint';
       throw new CustomHttpException(message, HttpErrorCode.VALIDATION_ERROR);
     }
-    return this.oauthService.revokeToken(clientId);
+    return this.oauthService.revokeOwnToken(clientId, accessTokenId);
   }
 
   @Get('authorized/list')

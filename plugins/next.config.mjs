@@ -34,6 +34,11 @@ const basePath = '/plugin';
 const nextConfig = {
   basePath,
   output: 'standalone',
+  // Keep `next dev` from adding an AGENTS.md of its own; the repository has one.
+  agentRules: false,
+  experimental: {
+    agentUpgrade: false,
+  },
   turbopack: {
     root: workspaceRoot,
   },

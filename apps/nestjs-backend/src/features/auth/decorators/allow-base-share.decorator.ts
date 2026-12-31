@@ -15,3 +15,11 @@ export const BASE_SHARE_DENIED_MESSAGE = 'This endpoint cannot be used through a
  */
 // eslint-disable-next-line @typescript-eslint/naming-convention
 export const AllowBaseShare = () => SetMetadata(IS_ALLOW_BASE_SHARE, true);
+
+/**
+ * Closes a route to project shares, whatever the share covers and allows. A route under a table
+ * is open to a share of that table once the share has the route's permission; mark the ones that
+ * show or change what a share page leaves out although the permission alone would let it through.
+ */
+// eslint-disable-next-line @typescript-eslint/naming-convention
+export const DenyBaseShare = () => SetMetadata(IS_ALLOW_BASE_SHARE, false);

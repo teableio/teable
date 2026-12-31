@@ -653,6 +653,7 @@
       "pasteSuccessful": "Einfügen erfolgreich",
       "pasteSkippedMembers": "Übersprungene, nicht verfügbare Mitglieder: {{count}}",
       "pasteFailed": "Einfügen fehlgeschlagen",
+      "sharedRowsChanged": "Die Zeilen in dieser geteilten Ansicht haben sich geändert. Wähle sie erneut aus und versuche es noch einmal.",
       "pasteNoEditableFields": "Die ausgewählten Felder sind schreibgeschützt und können nicht eingefügt werden.",
       "filling": "Füllen...",
       "fillSuccessful": "Füllen erfolgreich",

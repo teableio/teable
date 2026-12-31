@@ -238,6 +238,7 @@ describe('PostgresTableRecordRepository streaming retention', () => {
             ok({
               changesByStep: [
                 {
+                  baseId: table.baseId(),
                   tableId: table.id().toString(),
                   recordChanges: plan.seedRecordIds.map((id) => ({
                     recordId: id.toString(),

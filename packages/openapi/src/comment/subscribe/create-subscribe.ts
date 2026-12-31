@@ -8,7 +8,7 @@ export const CREATE_COMMENT_SUBSCRIBE = '/comment/{tableId}/{recordId}/subscribe
 export const CreateCommentSubscribeRoute: RouteConfig = registerRoute({
   method: 'post',
   path: CREATE_COMMENT_SUBSCRIBE,
-  description: "subscribe record comment's active",
+  description: 'Subscribe the current user to all comments of a record',
   request: {
     params: z.object({
       tableId: z.string(),
@@ -18,6 +18,9 @@ export const CreateCommentSubscribeRoute: RouteConfig = registerRoute({
   responses: {
     201: {
       description: 'Successfully subscribe record comment.',
+    },
+    409: {
+      description: 'A record takes one subscriber for now, and the place was taken.',
     },
   },
   tags: ['comment'],

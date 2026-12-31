@@ -218,6 +218,7 @@ export class BatchRecordUpdateBuilder {
           deferAttachmentTableReplace: true,
           deferredJunctionReplacements: junctionTableReplacements,
           restoreLinkCells: context.restoreLinkCells,
+          snapshotLinkOrder: context.snapshotLinkOrder,
         });
 
         // Accept the mutation spec

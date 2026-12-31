@@ -3,6 +3,7 @@ import { err, ok, safeTry } from 'neverthrow';
 import type { Result } from 'neverthrow';
 
 import { CreateFieldCommand } from '../../commands/CreateFieldCommand';
+import { reconcileComputedSnapshot } from '../../commands/reconcileComputedSnapshot';
 import { UpdateFieldCommand, type IFieldUpdateInput } from '../../commands/UpdateFieldCommand';
 import { BaseId } from '../../domain/base/BaseId';
 import { domainError, isNotFoundError, type DomainError } from '../../domain/shared/DomainError';
@@ -12,13 +13,16 @@ import type { RecordFieldChangeDTO } from '../../domain/table/events/RecordField
 import { RecordsBatchUpdated } from '../../domain/table/events/RecordsBatchUpdated';
 import type { Field } from '../../domain/table/fields/Field';
 import { FieldId } from '../../domain/table/fields/FieldId';
+import { extractLookupDisplayOptionsPatch } from '../../domain/table/fields/lookupFormulaOptions';
 import { withoutAttachmentPublicAccess } from '../../domain/table/fields/types/AttachmentPublicAccess';
+import { ConditionalLookupField } from '../../domain/table/fields/types/ConditionalLookupField';
 import { ConditionalRollupField } from '../../domain/table/fields/types/ConditionalRollupField';
 import { FieldHasError } from '../../domain/table/fields/types/FieldHasError';
 import { FieldNotNull } from '../../domain/table/fields/types/FieldNotNull';
 import { FieldUnique } from '../../domain/table/fields/types/FieldUnique';
 import { FormulaField } from '../../domain/table/fields/types/FormulaField';
 import { LinkField } from '../../domain/table/fields/types/LinkField';
+import { RollupField } from '../../domain/table/fields/types/RollupField';
 import { UserField } from '../../domain/table/fields/types/UserField';
 import {
   createUpdateRecordBuildContext,
@@ -74,6 +78,7 @@ import {
   viewQueryAfterReplay,
   type FieldsAfterReplay,
 } from './fieldReplayViewSettings';
+import { FieldSnapshotLinkOrders } from './FieldSnapshotLinkOrders';
 import { FieldUndoRedoSnapshotService } from './FieldUndoRedoSnapshotService';
 import { areRecordFieldValuesEqual } from './RecordFieldValueEquality';
 import { createStoredLinkFilter, type StoredLinkFilter } from './storedLinkValues';
@@ -146,19 +151,18 @@ const toUpdateFieldInput = (
     deferConstraintEnforcement?: boolean;
   }
 ): IFieldUpdateInput => {
+  // Only an in-place conditional lookup update rebuilds the inner field from nested options.
+  // Regular lookups and conversions resolve it from the source and take display overrides only.
+  const updateConditionalLookup =
+    field.type === 'conditionalLookup' &&
+    replayOptions?.currentField instanceof ConditionalLookupField;
+  const innerOptions =
+    !updateConditionalLookup && 'innerOptions' in field
+      ? extractLookupDisplayOptionsPatch(field.innerOptions)
+      : undefined;
   const fieldOptions = (() => {
-    if (field.type === 'lookup') {
-      return {
-        ...field.options,
-        ...(field.innerOptions ? { innerOptions: field.innerOptions } : {}),
-      };
-    }
-
-    if (field.type === 'conditionalLookup') {
-      return {
-        ...field.options,
-        ...(field.innerOptions ? { innerOptions: field.innerOptions } : {}),
-      };
+    if (updateConditionalLookup && field.innerOptions) {
+      return { ...field.options, innerOptions: field.innerOptions };
     }
 
     // undo and redo turn public links off, never on: switching them on again is for the user.
@@ -192,6 +196,7 @@ const toUpdateFieldInput = (
         }),
     ...(field.aiConfig !== undefined ? { aiConfig: field.aiConfig } : {}),
     ...(fieldOptions ? { options: fieldOptions } : {}),
+    ...(innerOptions ? { innerOptions } : {}),
     ...('config' in field && field.config ? { config: field.config } : {}),
     ...('cellValueType' in field && field.cellValueType
       ? { cellValueType: field.cellValueType }
@@ -261,6 +266,7 @@ type FieldValueTarget = {
 
 /** What there is to write of some values, given what their cells have now. */
 type FieldValueWrites = {
+  readonly linkOrders?: FieldSnapshotLinkOrders;
   readonly batches: ReadonlyArray<ReadonlyArray<RecordUpdateResult>>;
   readonly updates: ReadonlyArray<FieldReplayUpdateEvent>;
 };
@@ -560,7 +566,7 @@ export class FieldUndoRedoReplayService {
           context,
           latestTable,
           fieldId,
-          params.snapshot.hasError
+          params.snapshot
         );
       }
 
@@ -1173,9 +1179,12 @@ export class FieldUndoRedoReplayService {
 
       // Another window can have deleted a record since. The others still get their values back.
       const records = stored.filter((record) => currentSnapshots.has(record.recordId));
-      const storedValues = records.map((record) => record.value);
+      const linkOrders = storedLinks ? new FieldSnapshotLinkOrders() : undefined;
+      const storedValues = records.map((record) => {
+        linkOrders?.capture(record.recordId, fieldIdText, record.value);
+        return record.value;
+      });
       const values = storedLinks ? yield* await storedLinks(context, storedValues) : storedValues;
-
       const updateItems: UpdateRecordItem[] = [];
       const pendingUpdates: Array<{
         recordId: string;
@@ -1265,7 +1274,7 @@ export class FieldUndoRedoReplayService {
         );
       }
 
-      return ok({ batches, updates });
+      return ok({ batches, updates, linkOrders });
     });
   }
 
@@ -1297,7 +1306,7 @@ export class FieldUndoRedoReplayService {
     const service = this; // NOSONAR typescript:S7740 -- generator functions cannot be arrow functions, so `this` must be captured
     return safeTry<void, DomainError>(async function* () {
       const target = yield* service.fieldValueTarget(params);
-      const { batches, updates } = yield* await service.planFieldValues(
+      const { batches, updates, linkOrders } = yield* await service.planFieldValues(
         context,
         target,
         params.records,
@@ -1311,7 +1320,8 @@ export class FieldUndoRedoReplayService {
         const persistResult = await service.tableRecordRepository.updateManyStream(
           transactionContext,
           params.table,
-          batches.map((batch) => ok(batch))
+          batches.map((batch) => ok(batch)),
+          linkOrders ? { snapshotLinkOrder: linkOrders.get } : undefined
         );
         if (persistResult.isErr()) {
           return err(persistResult.error);
@@ -1357,6 +1367,7 @@ export class FieldUndoRedoReplayService {
         context,
         async (transactionContext, events) => {
           const storedLinks = service.storedLinkFilter(target);
+          let pageOrders: FieldSnapshotLinkOrders | undefined;
           let hasUpdates = false;
           let chunkIndex = 0;
           let written: TableRecordRepositoryPort.UpdateManyStreamResult['updatedRecords'][number][] =
@@ -1378,7 +1389,9 @@ export class FieldUndoRedoReplayService {
 
               written = [];
               // The repository has written a batch when it asks for the next.
+              pageOrders = planned.value.linkOrders;
               for (const batch of planned.value.batches) yield ok(batch);
+              pageOrders = undefined;
 
               const updates = service.reconcilePersistedUpdateEvents(
                 planned.value.updates,
@@ -1400,6 +1413,7 @@ export class FieldUndoRedoReplayService {
             writePages(),
             {
               unbounded: true,
+              snapshotLinkOrder: storedLinks ? (...ids) => pageOrders?.get(...ids) : undefined,
               onBatchUpdated: ({ updatedRecords }) => void written.push(...updatedRecords),
             }
           );
@@ -1418,8 +1432,9 @@ export class FieldUndoRedoReplayService {
     context: ExecutionContextPort.IExecutionContext,
     table: Table,
     fieldId: FieldId,
-    hasError: boolean | undefined
+    snapshot: UndoRedoFieldSnapshot
   ): Promise<Result<Table, DomainError>> {
+    const { hasError } = snapshot;
     if (hasError === undefined) {
       return ok(table);
     }
@@ -1444,28 +1459,23 @@ export class FieldUndoRedoReplayService {
       return ok(table);
     }
 
-    if (currentField instanceof ConditionalRollupField) {
-      const referenceState = await this.conditionalRollupReferenceState(
-        context,
-        table,
-        currentField
-      );
-      if (referenceState !== undefined) {
-        // A snapshot error belongs to the dependency state it was taken in.
-        // Clearing an error while a referenced field is gone would queue a
-        // self-backfill whose computed SQL drops the predicate; clearing one
-        // whose source type no longer supports the expression would persist a
-        // fallback aggregate. Keeping a stale reference error after both checks
-        // pass would clear the restored value instead.
-        if (
-          (!referenceState.resolvable || !referenceState.sourceSupported) &&
-          !nextHasError.isError()
-        ) {
+    if (currentField instanceof RollupField || currentField instanceof ConditionalRollupField) {
+      // A stale error from a deleted dependency can clear when it returns. A newly
+      // incompatible aggregate must stay in error even if the snapshot was healthy.
+      const foreign = await this.rollupSourceTable(context, table, currentField);
+      if (foreign) {
+        const resolved =
+          currentField instanceof ConditionalRollupField
+            ? currentField.hasResolvableReferences(table, foreign)
+            : currentField
+                .linkField(table)
+                .map((link) => link.foreignTableId().equals(foreign.id()))
+                .unwrapOr(false) &&
+              foreign.getField((field) => field.id().equals(currentField.lookupFieldId())).isOk();
+        const live = reconcileComputedSnapshot(snapshot.field, table, [foreign], context);
+        if (live.isErr()) return err(live.error);
+        if ((!resolved || Boolean(live.value.rollupError)) === currentHasError.isError())
           return ok(table);
-        }
-        if (referenceState.resolvable && referenceState.sourceSupported && nextHasError.isError()) {
-          return ok(table);
-        }
       }
     }
 
@@ -1483,16 +1493,12 @@ export class FieldUndoRedoReplayService {
     return ok(updateResult.value.table);
   }
 
-  /**
-   * The current reference state of a conditional rollup. Returns undefined when
-   * the foreign table cannot be read, so callers keep their previous behavior
-   * instead of guessing.
-   */
-  private async conditionalRollupReferenceState(
+  private async rollupSourceTable(
     context: ExecutionContextPort.IExecutionContext,
     table: Table,
-    field: ConditionalRollupField
-  ): Promise<{ resolvable: boolean; sourceSupported: boolean } | undefined> {
+    field: RollupField | ConditionalRollupField
+  ): Promise<Table | undefined> {
+    if (table.id().equals(field.foreignTableId())) return table;
     let foreignTable = listTablesInTransactionScope(context).find((candidate) =>
       candidate.id().equals(field.foreignTableId())
     );
@@ -1504,13 +1510,7 @@ export class FieldUndoRedoReplayService {
       );
       foreignTable = result.isOk() ? result.value : undefined;
     }
-    if (!foreignTable) {
-      return undefined;
-    }
-    return {
-      resolvable: field.hasResolvableReferences(table, foreignTable),
-      sourceSupported: field.hasSupportedSourceType(foreignTable),
-    };
+    return foreignTable;
   }
 
   private async applyDeferredConstraints(

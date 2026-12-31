@@ -1,5 +1,5 @@
 import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { SYSTEM_USER_ID, generateClientId, nullsToUndefined } from '@teable/core';
+import { HttpErrorCode, SYSTEM_USER_ID, generateClientId, nullsToUndefined } from '@teable/core';
 import { Prisma, PrismaService } from '@teable/db-main-prisma';
 import type {
   AuthorizedVo,
@@ -12,9 +12,11 @@ import type {
 } from '@teable/openapi';
 import { isEqual, pick } from 'lodash';
 import { ClsService } from 'nestjs-cls';
+import { CustomHttpException } from '../../custom.exception';
 import { PerformanceCacheService } from '../../performance-cache';
 import { generateAccessTokenCacheKey } from '../../performance-cache/generate-keys';
 import type { IClsStore } from '../../types/cls';
+import { rowNotFoundAs } from '../../utils/row-not-found';
 import { AuditScope } from '../audit/audit-scope';
 import { UserService } from '../user/user.service';
 import { createOAuthSecret } from './oauth-secret';
@@ -337,12 +339,14 @@ export class OAuthService {
 
   async deleteSecret(clientId: string, secretId: string): Promise<void> {
     await this.validateOwnership(clientId);
-    await this.prismaService.oAuthAppSecret.delete({
-      where: {
-        id: secretId,
-        clientId,
-      },
-    });
+    await this.prismaService.oAuthAppSecret
+      .delete({
+        where: {
+          id: secretId,
+          clientId,
+        },
+      })
+      .catch(rowNotFoundAs(() => new NotFoundException('OAuth client secret not found')));
     await this.audit.emitAtomic({
       action: 'oauth-app.secret.delete',
       resourceId: clientId,
@@ -414,6 +418,25 @@ export class OAuthService {
         byApp: Boolean(this.cls.get('accessTokenId')),
       },
     });
+  }
+
+  /**
+   * An app gives up what the user granted it, with an access token of its own. Any other token of
+   * the user, one of another app or a personal one, has no say in what this app was granted.
+   */
+  async revokeOwnToken(clientId: string, accessTokenId: string) {
+    const token = await this.prismaService.accessToken.findUnique({
+      where: { id: accessTokenId },
+      select: { clientId: true },
+    });
+    if (token?.clientId !== clientId) {
+      throw new CustomHttpException(
+        'Only an access token of this app can revoke its access',
+        HttpErrorCode.RESTRICTED_RESOURCE,
+        { localization: { i18nKey: 'httpErrors.permission.accessTokenNoPermission' } }
+      );
+    }
+    return this.revokeToken(clientId);
   }
 
   /** Turn the notifications an app the current user authorized sends them off or back on. */

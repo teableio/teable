@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { HttpErrorCode } from '@teable/core';
 import { describe, expect, it, vi } from 'vitest';
 import { OAuthService } from './oauth.service';
 
@@ -37,6 +38,7 @@ const createFixture = (clsValues: Record<string, unknown> = {}) => {
     },
     oAuthAppToken: { deleteMany: vi.fn().mockResolvedValue({ count: 1 }) },
     accessToken: {
+      findUnique: vi.fn().mockResolvedValue(null),
       findMany: vi.fn().mockResolvedValue([{ id: 'acc1' }, { id: 'acc2' }]),
       deleteMany: vi.fn().mockResolvedValue({ count: 2 }),
     },
@@ -217,10 +219,27 @@ describe('OAuthService audit', () => {
 
   it('marks a revoke made by the app with its own access token', async () => {
     const fixture = createFixture({ accessTokenId: 'accApp' });
+    fixture.prisma.accessToken.findUnique.mockResolvedValue({ clientId: CLIENT_ID });
 
-    await fixture.service.revokeToken(CLIENT_ID);
+    await fixture.service.revokeOwnToken(CLIENT_ID, 'accApp');
 
     expect(fixture.rows()[0]).toMatchObject({ params: { byApp: true } });
+  });
+
+  it.each([
+    ['a personal token', { clientId: null }],
+    ['a token of another app', { clientId: 'clientOther' }],
+    ['a token deleted meanwhile', null],
+  ])('revokes nothing for %s', async (_name, token) => {
+    const fixture = createFixture({ accessTokenId: 'acc9' });
+    fixture.prisma.accessToken.findUnique.mockResolvedValue(token);
+
+    await expect(fixture.service.revokeOwnToken(CLIENT_ID, 'acc9')).rejects.toMatchObject({
+      code: HttpErrorCode.RESTRICTED_RESOURCE,
+    });
+    expect(fixture.prisma.accessToken.deleteMany).not.toHaveBeenCalled();
+    expect(fixture.prisma.oAuthAppAuthorized.deleteMany).not.toHaveBeenCalled();
+    expect(fixture.audit.emitAtomic).not.toHaveBeenCalled();
   });
 
   it('succeeds and writes nothing when the grant was already revoked', async () => {

@@ -1,6 +1,6 @@
 import { ForbiddenException, Injectable, UnauthorizedException } from '@nestjs/common';
 import type { Action } from '@teable/core';
-import { generateAccessTokenId, getRandomString } from '@teable/core';
+import { generateAccessTokenId, getRandomString, HttpErrorCode } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
 import type {
   CreateAccessTokenRo,
@@ -9,10 +9,12 @@ import type {
 } from '@teable/openapi';
 import { isEqual } from 'lodash';
 import { ClsService } from 'nestjs-cls';
+import { CustomHttpException } from '../../custom.exception';
 import { Events } from '../../event-emitter/events';
 import { PerformanceCacheService } from '../../performance-cache';
 import { generateAccessTokenCacheKey } from '../../performance-cache/generate-keys';
 import type { IClsStore } from '../../types/cls';
+import { rowNotFoundAs } from '../../utils/row-not-found';
 import { AuditScope } from '../audit/audit-scope';
 import { Audit } from '../audit/audit.decorator';
 import { AccessTokenModel } from '../model/access-token';
@@ -52,6 +54,9 @@ const auditedTokenSettings = [
   'baseIds',
   'hasFullAccess',
 ] as const;
+
+const accessTokenNotFound = () =>
+  new CustomHttpException('Access token not found', HttpErrorCode.NOT_FOUND);
 
 const shouldUpdateLastUsedTime = (
   lastUsedTime: Date | string | null | undefined,
@@ -272,9 +277,11 @@ export class AccessTokenService {
   })
   async deleteAccessToken(id: string) {
     const userId = this.cls.get('user.id');
-    await this.prismaService.accessToken.delete({
-      where: { id, userId },
-    });
+    await this.prismaService.accessToken
+      .delete({
+        where: { id, userId },
+      })
+      .catch(rowNotFoundAs(accessTokenNotFound));
   }
 
   async refreshAccessToken(id: string, refreshAccessTokenRo?: RefreshAccessTokenRo) {
@@ -286,23 +293,25 @@ export class AccessTokenService {
     // working instead of replacing it with one nobody received.
     const token = getAccessToken(id, sign);
     const expiredTime = refreshAccessTokenRo?.expiredTime;
-    const accessTokenEntity = await this.prismaService.accessToken.update({
-      where: { id, userId },
-      data: {
-        sign,
-        expiredTime: expiredTime ? new Date(expiredTime).toISOString() : undefined,
-      },
-      select: {
-        id: true,
-        name: true,
-        description: true,
-        scopes: true,
-        spaceIds: true,
-        baseIds: true,
-        expiredTime: true,
-        lastUsedTime: true,
-      },
-    });
+    const accessTokenEntity = await this.prismaService.accessToken
+      .update({
+        where: { id, userId },
+        data: {
+          sign,
+          expiredTime: expiredTime ? new Date(expiredTime).toISOString() : undefined,
+        },
+        select: {
+          id: true,
+          name: true,
+          description: true,
+          scopes: true,
+          spaceIds: true,
+          baseIds: true,
+          expiredTime: true,
+          lastUsedTime: true,
+        },
+      })
+      .catch(rowNotFoundAs(accessTokenNotFound));
     await this.performanceCacheService.del(generateAccessTokenCacheKey(id));
     // The new expiry only: the regenerated token itself never goes into the audit log.
     await this.audit.emitAtomic({
@@ -334,26 +343,28 @@ export class AccessTokenService {
         hasFullAccess: true,
       },
     });
-    const accessTokenEntity = await this.prismaService.accessToken.update({
-      where: { id, userId },
-      data: {
-        name,
-        description,
-        scopes: JSON.stringify(scopes),
-        spaceIds: spaceIds === null ? null : JSON.stringify(spaceIds),
-        baseIds: baseIds === null ? null : JSON.stringify(baseIds),
-        hasFullAccess,
-      },
-      select: {
-        id: true,
-        name: true,
-        description: true,
-        scopes: true,
-        spaceIds: true,
-        baseIds: true,
-        hasFullAccess: true,
-      },
-    });
+    const accessTokenEntity = await this.prismaService.accessToken
+      .update({
+        where: { id, userId },
+        data: {
+          name,
+          description,
+          scopes: JSON.stringify(scopes),
+          spaceIds: spaceIds === null ? null : JSON.stringify(spaceIds),
+          baseIds: baseIds === null ? null : JSON.stringify(baseIds),
+          hasFullAccess,
+        },
+        select: {
+          id: true,
+          name: true,
+          description: true,
+          scopes: true,
+          spaceIds: true,
+          baseIds: true,
+          hasFullAccess: true,
+        },
+      })
+      .catch(rowNotFoundAs(accessTokenNotFound));
     await this.performanceCacheService.del(generateAccessTokenCacheKey(id));
     const updated = this.transformAccessTokenEntity(accessTokenEntity);
     await this.auditAccessTokenUpdate(
@@ -386,21 +397,23 @@ export class AccessTokenService {
 
   async getAccessToken(accessTokenId: string) {
     const userId = this.cls.get('user.id');
-    const item = await this.prismaService.accessToken.findFirstOrThrow({
-      where: { userId, id: accessTokenId },
-      select: {
-        id: true,
-        name: true,
-        description: true,
-        scopes: true,
-        spaceIds: true,
-        baseIds: true,
-        createdTime: true,
-        expiredTime: true,
-        lastUsedTime: true,
-        hasFullAccess: true,
-      },
-    });
+    const item = await this.prismaService.accessToken
+      .findFirstOrThrow({
+        where: { userId, id: accessTokenId },
+        select: {
+          id: true,
+          name: true,
+          description: true,
+          scopes: true,
+          spaceIds: true,
+          baseIds: true,
+          createdTime: true,
+          expiredTime: true,
+          lastUsedTime: true,
+          hasFullAccess: true,
+        },
+      })
+      .catch(rowNotFoundAs(accessTokenNotFound));
     const res = this.transformAccessTokenEntity(item);
     // filter deleted spaceIds and baseIds
     const { spaceIds, baseIds } = res;

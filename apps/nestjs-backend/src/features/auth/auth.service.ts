@@ -8,7 +8,7 @@ import { ClsService } from 'nestjs-cls';
 import type { IClsStore } from '../../types/cls';
 import { TeableJwtService } from './jwt/teable-jwt.service';
 import { PermissionService } from './permission.service';
-import { JwtAuthInternalType } from './strategies/types';
+import { JwtAuthInternalType, USER_TOKEN_PURPOSE } from './strategies/types';
 import type { IJwtAuthInternalInfo, IJwtAuthInfo } from './strategies/types';
 import { USER_PLANS_RESOLVER, type IUserPlansResolver } from './user-plans-resolver';
 
@@ -85,7 +85,8 @@ export class AuthService {
     // a token minted inside a sandbox keeps its source and principal on a fresh temp token
     const effectiveSource = source ?? this.cls.get('authSource');
     const sandboxPrincipal = options.sandboxPrincipal ?? this.cls.get('sandboxPrincipal');
-    const payload: IJwtAuthInfo = {
+    const payload: IJwtAuthInfo & { purpose: typeof USER_TOKEN_PURPOSE } = {
+      purpose: USER_TOKEN_PURPOSE,
       userId: userId ?? this.cls.get('user.id'),
       ...(allowSystemUser ? { allowSystemUser: true } : {}),
       ...(effectiveSource ? { source: effectiveSource } : {}),

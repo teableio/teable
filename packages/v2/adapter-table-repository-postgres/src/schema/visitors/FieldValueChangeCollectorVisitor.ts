@@ -626,6 +626,12 @@ export class FieldValueChangeCollectorVisitor implements ITableSpecVisitor<void>
   // ============ Lookup Update specs ============
 
   visitUpdateLookupOptions(spec: UpdateLookupOptionsSpec): Result<void, DomainError> {
+    if (spec.displayOnly) {
+      // Link titles and text formulas store formatted text. Keep the raw lookup cells.
+      this.addValueChanged(spec.fieldId());
+      this.preservedStoredFieldIdSet.set(spec.fieldId().toString(), spec.fieldId());
+      return ok(undefined);
+    }
     this.addSelfBackfill(spec.fieldId());
     // When the lookupFieldId changes, the inner field type may change
     // (e.g. text → number), which alters the DB column type.

@@ -653,6 +653,7 @@
       "pasteSuccessful": "Paste successful",
       "pasteSkippedMembers": "Unavailable members skipped: {{count}}",
       "pasteFailed": "Paste failed",
+      "sharedRowsChanged": "The rows in this shared view changed. Select them again and retry.",
       "pasteNoEditableFields": "The selected fields are read-only and cannot be pasted into.",
       "filling": "Filling…",
       "fillSuccessful": "Fill successful",

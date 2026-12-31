@@ -141,7 +141,7 @@ const nextConfig = {
   // Next 16.3 writes an AGENTS.md + CLAUDE.md into the app directory on every `next dev`, telling
   // agents to read its bundled docs. The repository keeps its own AGENTS.md with the project's
   // rules, so these only add untracked files to everyone's tree and a second file of instructions
-  // to confuse them with.
+  // to confuse them with. `experimental.agentUpgrade` below does the same with upgrade reminders.
   agentRules: false,
   reactStrictMode: true,
   productionBrowserSourceMaps: NEXT_BUILD_ENV_SOURCEMAPS === true,
@@ -193,6 +193,8 @@ const nextConfig = {
   serverExternalPackages: ['next-i18next', 'i18next-fs-backend'],
 
   experimental: {
+    agentUpgrade: false,
+
     // @link https://nextjs.org/docs/advanced-features/output-file-tracing#caveats
     ...(NEXT_BUILD_ENV_OUTPUT === 'standalone' ? { outputFileTracingRoot: workspaceRoot } : {}),
 

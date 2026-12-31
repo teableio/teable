@@ -167,11 +167,15 @@ describe('fieldChangeActuallyChanged', () => {
 describe('recordIdsChangedForFields', () => {
   it('returns sorted ids whose selected fields actually changed', () => {
     expect(recordIdsChangedForFields([], new Set(['a']))).toEqual([]);
-    expect(recordIdsChangedForFields([{ tableId: 't', recordChanges: [] }], new Set())).toEqual([]);
+    const baseId = BaseId.create(`bse${'a'.repeat(16)}`)._unsafeUnwrap();
+    expect(
+      recordIdsChangedForFields([{ baseId, tableId: 't', recordChanges: [] }], new Set())
+    ).toEqual([]);
     expect(
       recordIdsChangedForFields(
         [
           {
+            baseId,
             tableId: 't',
             recordChanges: [
               {

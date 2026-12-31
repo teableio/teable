@@ -8,7 +8,7 @@ import type {
   Table,
   TableRecord,
 } from '@teable/v2-core';
-import type { Expression, SelectQueryBuilder, SqlBool } from 'kysely';
+import type { Expression, RawBuilder, SelectQueryBuilder, SqlBool } from 'kysely';
 import type { Result } from 'neverthrow';
 import type { QueryMode } from './TableRecordQueryBuilderManager';
 
@@ -102,7 +102,7 @@ export interface ITableRecordQueryBuilder {
    * Select `__id` plus projected field columns. Omits system columns used
    * by list/undo row reconstruction. For field-value snapshot reads.
    */
-  valuesOnly?(): this;
+  valuesOnly?(snapshotSource?: RawBuilder<unknown>): this;
   /**
    * Provide per-field visibility-mask SQL predicates (T6997). When a field
    * has a mask, ORDER BY evaluates `CASE WHEN <mask> THEN <value> ELSE NULL

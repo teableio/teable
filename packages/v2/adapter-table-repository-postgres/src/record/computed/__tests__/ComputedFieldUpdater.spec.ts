@@ -3137,6 +3137,74 @@ describe('ComputedFieldUpdater', () => {
     ).toEqual([42, 42, 42, 17, 42, 42, 17, 42, 43, 43, 43, 18, 43, 43, 18, 43]);
   });
 
+  it('T33228 computes a collapsed dependent from the restored value and reports only committed changes', async () => {
+    const { baseId, table, plusOneFieldId, doubleFieldId } = createSameTableFormulaChainTable();
+    const data = await createPGliteDb();
+    const tableName = `"${BASE_ID}"."${SAME_TABLE_FORMULA_TABLE_ID}"`;
+    try {
+      // Both 100 and 200 exceed two bytes. Restoring 4 makes its double valid again.
+      await data.pglite.exec(`
+        CREATE SCHEMA "${BASE_ID}";
+        CREATE TABLE ${tableName} (
+          __id text PRIMARY KEY, __version integer NOT NULL,
+          col_value double precision, col_plus_one double precision, col_plus_one_double double precision
+        );
+        INSERT INTO ${tableName} VALUES ('${RECORD_ID}', 1, 99, 4, 6);
+      `);
+      const steps = [
+        { tableId: table.id(), fieldIds: [plusOneFieldId], level: 0 },
+        { tableId: table.id(), fieldIds: [doubleFieldId], level: 1 },
+      ];
+      const plan: ComputedUpdatePlan = {
+        baseId,
+        seedTableId: table.id(),
+        seedRecordIds: [RecordId.create(RECORD_ID)._unsafeUnwrap()],
+        extraSeedRecords: [],
+        steps,
+        edges: [],
+        estimatedComplexity: 2,
+        changeType: 'update',
+        sameTableBatches: [{ tableId: table.id(), steps, minLevel: 0, maxLevel: 1 }],
+      };
+      const result = await data.db.transaction().execute(async (trx) => {
+        const updater = new ComputedFieldUpdater(
+          createTableRepository([table]),
+          createLogger(),
+          trx,
+          undefined,
+          createTypeValidationStrategy(),
+          new TableDataSafetyLimitComposer([
+            new StaticTableDataSafetyLimitPlugin({ computed: { maxComputedCellValueBytes: 2 } }),
+          ])
+        );
+        const context = {
+          operationAttribution: startOperationAttribution(),
+          actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap(),
+        };
+        const options = { collectChanges: true, isolateOversizedComputedCells: true };
+        const limited = await updater.execute(plan, context, undefined, {
+          ...options,
+          maxStatements: 2,
+        });
+        expect(limited._unsafeUnwrapErr().code).toBe('computed.statement_budget_exceeded');
+        return (
+          await updater.execute(plan, context, undefined, { ...options, maxStatements: 6 })
+        )._unsafeUnwrap();
+      });
+      expect(result.rejectedCells?.map((cell) => cell.fieldId)).toEqual([
+        plusOneFieldId.toString(),
+      ]);
+      expect(
+        result.changesByStep.flatMap((step) => step.recordChanges.flatMap((row) => row.changes))
+      ).toEqual([{ fieldId: doubleFieldId.toString(), oldValue: 6, newValue: 8 }]);
+      expect(
+        (await data.pglite.query(`SELECT col_plus_one, col_plus_one_double FROM ${tableName}`)).rows
+      ).toEqual([{ col_plus_one: 4, col_plus_one_double: 8 }]);
+    } finally {
+      await data.db.destroy();
+    }
+  });
+
   it('recounts dirty rows after oversized-cell restoration before the next step', async () => {
     const { baseId, table, plusOneFieldId, doubleFieldId } = createSameTableFormulaChainTable();
     const plan: ComputedUpdatePlan = {

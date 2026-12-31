@@ -1608,6 +1608,8 @@ export class Table extends AggregateRoot<TableId> implements ITableReadModel {
     if (updatedFieldResult.isErr()) return err(updatedFieldResult.error);
 
     const updatedField = updatedFieldResult.value;
+    // A rename keeps the same identity and dependency errors, unlike a duplicate.
+    updatedField.setHasError(field.hasError());
 
     const descriptionResult = updatedField.setDescription(field.description());
     if (descriptionResult.isErr()) return err(descriptionResult.error);

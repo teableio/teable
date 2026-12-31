@@ -27,6 +27,7 @@ import {
 import type { IClsStore } from '../../types/cls';
 import { canGrantRole } from '../../utils/can-grant-role';
 import { generateInvitationCode, isValidInvitationCode } from '../../utils/code-generate';
+import { rowNotFoundAs } from '../../utils/row-not-found';
 import { AuditScope } from '../audit/audit-scope';
 import { Audit } from '../audit/audit.decorator';
 import {
@@ -394,14 +395,17 @@ export class InvitationService {
     if (link) {
       await this.assertLinkRoleGrantable(link.role, resourceId, resourceType);
     }
-    const { role } = await this.prismaService.invitation.update({
-      where: {
-        id: invitationId,
-        type: 'link',
-        [resourceKey]: resourceId,
-      },
-      data: { deletedTime: new Date().toISOString() },
-    });
+    const { role } = await this.prismaService.invitation
+      .update({
+        where: {
+          id: invitationId,
+          type: 'link',
+          [resourceKey]: resourceId,
+          deletedTime: null,
+        },
+        data: { deletedTime: new Date().toISOString() },
+      })
+      .catch(rowNotFoundAs(() => this.linkNotFoundError()));
     await this.audit.emitAtomic({
       action: Events.INVITATION_LINK_DELETE,
       resourceId,
@@ -467,7 +471,7 @@ export class InvitationService {
     await this.checkSpaceInvitation();
     const resourceKey = resourceType === CollaboratorType.Space ? 'spaceId' : 'baseId';
     const previous = await this.prismaService.invitation.findFirst({
-      where: { id: invitationId, type: 'link', [resourceKey]: resourceId },
+      where: { id: invitationId, type: 'link', [resourceKey]: resourceId, deletedTime: null },
       select: { role: true },
     });
     if (previous) {
@@ -484,17 +488,20 @@ export class InvitationService {
     // Whoever raises the role answers for it from now on (see isLinkInForce). A lower role is still
     // covered by whoever set the one before.
     const isRaised = previous && !canGrantRole(previous.role as IRole, role);
-    const { id } = await this.prismaService.invitation.update({
-      where: {
-        id: invitationId,
-        type: 'link',
-        [resourceKey]: resourceId,
-      },
-      data: {
-        role,
-        ...(isRaised ? { lastModifiedBy: this.cls.get('user.id') } : {}),
-      },
-    });
+    const { id } = await this.prismaService.invitation
+      .update({
+        where: {
+          id: invitationId,
+          type: 'link',
+          [resourceKey]: resourceId,
+          deletedTime: null,
+        },
+        data: {
+          role,
+          ...(isRaised ? { lastModifiedBy: this.cls.get('user.id') } : {}),
+        },
+      })
+      .catch(rowNotFoundAs(() => this.linkNotFoundError()));
     // Same-role PATCHes change nothing and are not audited.
     if (previous && previous.role !== role) {
       await this.audit.emitAtomic({

@@ -32,6 +32,7 @@ import {
   getCommentDetail,
   createCommentReaction,
   deleteCommentReaction,
+  CREATE_COMMENT_SUBSCRIBE,
   createCommentSubscribe,
   EmojiSymbol,
   getCommentSubscribe,
@@ -44,7 +45,9 @@ import {
   urlBuilder,
   USER_ME,
 } from '@teable/openapi';
+import { NotificationService } from '../src/features/notification/notification.service';
 import { createNewUserAxios } from './utils/axios-instance/new-user';
+import { getError } from './utils/get-error';
 import {
   createField,
   createTable,
@@ -504,6 +507,111 @@ describe('OpenAPI CommentController (e2e)', () => {
       const subscribeInfo = await getCommentSubscribe(tableId, recordId);
       // actually the subscribe info is null but, there is no idea to return ''.
       expect(subscribeInfo.data).toEqual('');
+    });
+  });
+
+  describe('comment subscriptions of several members', () => {
+    type IMember = Awaited<ReturnType<typeof createNewUserAxios>>;
+    const emails = ['comment-subscriber-a@example.com', 'comment-subscriber-b@example.com'];
+    let sharedBaseId: string;
+    let sharedTableId: string;
+    let subscribeUrl: string;
+    let sharedRecordId: string;
+    let memberA: IMember;
+    let memberB: IMember;
+
+    const subscriberOf = async (member: IMember) =>
+      (await member.get<{ createdBy: string } | ''>(subscribeUrl)).data || undefined;
+
+    const idOf = async (member: IMember) => (await member.get<{ id: string }>(USER_ME)).data.id;
+
+    const isNotifiedOf = async (member: IMember, commentId: string) => {
+      const res = await member.get<INotificationVo>(urlBuilder(NOTIFICATION_LIST), {
+        params: { notifyStates: NotificationStatesEnum.Unread },
+      });
+      return res.data.notifications.some(
+        ({ notifyType, url }) =>
+          notifyType === NotificationTypeEnum.Comment && url.includes(commentId)
+      );
+    };
+
+    const commentAsOwner = async (value: string) =>
+      (
+        await createComment(sharedTableId, sharedRecordId, {
+          content: commentContent(value),
+          quoteId: null,
+        })
+      ).data.id;
+
+    beforeAll(async () => {
+      [memberA, memberB] = await Promise.all(
+        emails.map((email) => createNewUserAxios({ email, password: '12345678' }))
+      );
+      sharedBaseId = (
+        await createBase({ spaceId: globalThis.testConfig.spaceId, name: 'comment subscribers' })
+      ).data.id;
+      await emailBaseInvitation({
+        baseId: sharedBaseId,
+        emailBaseInvitationRo: { emails, role: Role.Viewer },
+      });
+    });
+
+    afterAll(async () => {
+      await permanentDeleteBase(sharedBaseId);
+    });
+
+    beforeEach(async () => {
+      const { id, records } = await createTable(sharedBaseId, { name: 'subscribed table' });
+      sharedTableId = id;
+      sharedRecordId = records[0].id;
+      subscribeUrl = urlBuilder(CREATE_COMMENT_SUBSCRIBE, {
+        tableId: sharedTableId,
+        recordId: sharedRecordId,
+      });
+    });
+
+    it('should leave the subscription of another member alone', async () => {
+      const [memberAId, memberBId] = await Promise.all([memberA, memberB].map(idOf));
+
+      // Subscribing twice is no error
+      await memberA.post(subscribeUrl);
+      await memberA.post(subscribeUrl);
+      expect(await subscriberOf(memberA)).toMatchObject({ createdBy: memberAId });
+      expect(await subscriberOf(memberB)).toBeUndefined();
+
+      // A record takes one subscriber for now, and says so to the next
+      const error = await getError(() => memberB.post(subscribeUrl));
+      expect(error?.status).toBe(409);
+      await memberB.delete(subscribeUrl);
+      expect(await subscriberOf(memberA)).toMatchObject({ createdBy: memberAId });
+
+      // Unsubscribing twice is no error either, and makes room for the other
+      await memberA.delete(subscribeUrl);
+      await memberA.delete(subscribeUrl);
+      expect(await subscriberOf(memberA)).toBeUndefined();
+      await memberB.post(subscribeUrl);
+      expect(await subscriberOf(memberB)).toMatchObject({ createdBy: memberBId });
+    });
+
+    it('should still notify the subscriber after another member unsubscribes', async () => {
+      const memberAId = await idOf(memberA);
+      // All recipients are handed over before the comment request returns, and only then is each
+      // notification written, so who is left out shows here and not in the list of notifications.
+      const notifySpy = vi.spyOn(app.get(NotificationService), 'sendCommentNotify');
+      onTestFinished(() => notifySpy.mockRestore());
+
+      await memberA.post(subscribeUrl);
+      await memberB.delete(subscribeUrl);
+      const commentId = await commentAsOwner('for the subscriber');
+
+      const recipients = notifySpy.mock.calls
+        .filter(([notification]) => notification.commentId === commentId)
+        .map(([notification]) => notification.toUserId);
+      expect(recipients).toEqual([memberAId]);
+      await vi.waitFor(async () => expect(await isNotifiedOf(memberA, commentId)).toBe(true), {
+        timeout: 5000,
+        interval: 100,
+      });
     });
   });
 });

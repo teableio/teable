@@ -27,6 +27,7 @@ import type { IDomainEvent } from '../domain/shared/DomainEvent';
 import { DbFieldName } from '../domain/table/fields/DbFieldName';
 import type { Field } from '../domain/table/fields/Field';
 import { FieldId } from '../domain/table/fields/FieldId';
+import { FieldHasError } from '../domain/table/fields/types/FieldHasError';
 import { LinkField } from '../domain/table/fields/types/LinkField';
 import { restoreSymmetricColumn } from '../domain/table/fields/visitors/FieldCreationSideEffectVisitor';
 import { ForeignTable } from '../domain/table/ForeignTable';
@@ -59,6 +60,7 @@ import {
 import type { ResolvedTableFieldInput } from '../schemas/field';
 import { CommandHandler, type ICommandHandler } from './CommandHandler';
 import { CreateFieldsCommand } from './CreateFieldsCommand';
+import { reconcileComputedSnapshot } from './reconcileComputedSnapshot';
 import { parseTableFieldSpec, resolveTableFieldInputName } from './TableFieldSpecs';
 import { withFieldCreationCoordination } from './withFieldCreationCoordination';
 
@@ -631,7 +633,14 @@ export class CreateFieldsHandler implements ICommandHandler<
       hostTable: table,
       foreignTables,
     }).andThen((resolved) => {
-      const normalized = this.populateLinkLookupFieldId(resolved, foreignTables);
+      const populated = this.populateLinkLookupFieldId(resolved, foreignTables);
+      const snapshot =
+        command.linkStorageMode === 'trustedRehydrate' ||
+        ExecutionContextPort.isUndoRedoReplay(context)
+          ? reconcileComputedSnapshot(populated, table, foreignTables, context)
+          : undefined;
+      if (snapshot && snapshot.isErr()) return err(snapshot.error);
+      const normalized = snapshot?.value.input ?? populated;
       return parseTableFieldSpec(normalized, {
         isPrimary: false,
         executionContext: context,
@@ -640,7 +649,10 @@ export class CreateFieldsHandler implements ICommandHandler<
         foreignTables,
       })
         .andThen((spec) => spec.createField({ baseId: command.baseId, tableId: command.tableId }))
-        .andThen((field) => this.applyDbFieldName(field, normalized.dbFieldName))
+        .andThen((field) => {
+          if (snapshot?.value.rollupError) field.setHasError(FieldHasError.error());
+          return this.applyDbFieldName(field, normalized.dbFieldName);
+        })
         .andThen((field) =>
           fieldAppender.append(field).andThen((nextTable) =>
             nextTable

@@ -659,6 +659,7 @@
       "pasteSuccessful": "Pegar exitoso",
       "pasteSkippedMembers": "Miembros no disponibles omitidos: {{count}}",
       "pasteFailed": "Pasta falló",
+      "sharedRowsChanged": "Las filas de esta vista compartida han cambiado. Vuelve a seleccionarlas e inténtalo de nuevo.",
       "pasteNoEditableFields": "Los campos seleccionados son de solo lectura y no admiten pegado.",
       "filling": "Llenando...",
       "fillSuccessful": "Llenado exitoso",

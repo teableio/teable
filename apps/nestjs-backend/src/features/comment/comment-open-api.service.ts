@@ -720,19 +720,14 @@ export class CommentOpenApiService {
     });
   }
 
+  /** The caller's own subscription, never that of another member. */
   async getSubscribeDetail(tableId: string, recordId: string) {
     if (!(await this.isRecordAlive(tableId, recordId))) {
       return null;
     }
 
-    return this.prismaService.commentSubscription.findUnique({
-      where: {
-        // eslint-disable-next-line @typescript-eslint/naming-convention
-        tableId_recordId: {
-          tableId,
-          recordId,
-        },
-      },
+    return this.prismaService.commentSubscription.findFirst({
+      where: { tableId, recordId, createdBy: this.cls.get('user.id') },
       select: {
         tableId: true,
         recordId: true,
@@ -743,24 +738,30 @@ export class CommentOpenApiService {
 
   async subscribeComment(tableId: string, recordId: string) {
     await this.assertRecordAlive(tableId, recordId);
-    await this.prismaService.commentSubscription.create({
-      data: {
-        tableId,
-        recordId,
-        createdBy: this.cls.get('user.id'),
-      },
+    const subscription = { tableId, recordId, createdBy: this.cls.get('user.id') };
+    const { count: subscribed } = await this.prismaService.commentSubscription.createMany({
+      data: [subscription],
+      skipDuplicates: true,
     });
+    if (subscribed) return;
+
+    // Subscribing again, from another tab or by a double click, leaves the subscription as it is
+    const wasSubscribed = await this.prismaService.commentSubscription.count({
+      where: subscription,
+    });
+    // The unique index still allows a record one subscriber. It can take in the user once no
+    // instance is left that unsubscribes by record alone, as that would remove everyone's.
+    if (!wasSubscribed) {
+      throw new CustomHttpException(
+        'A record takes one subscriber for now, and the place was taken',
+        HttpErrorCode.CONFLICT
+      );
+    }
   }
 
   async unsubscribeComment(tableId: string, recordId: string) {
-    await this.prismaService.commentSubscription.delete({
-      where: {
-        // eslint-disable-next-line @typescript-eslint/naming-convention
-        tableId_recordId: {
-          tableId,
-          recordId,
-        },
-      },
+    await this.prismaService.commentSubscription.deleteMany({
+      where: { tableId, recordId, createdBy: this.cls.get('user.id') },
     });
   }
 

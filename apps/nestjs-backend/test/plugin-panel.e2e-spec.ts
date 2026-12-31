@@ -83,6 +83,15 @@ describe('plugin panel', () => {
     expect(pluginPanelGetVoSchema.strict().safeParse(res.data).success).toBe(true);
   });
 
+  it('/api/table/:tableId/plugin-panel/:pluginPanelId/duplicate (POST) - without plugins', async () => {
+    const res = await duplicatePluginPanel(tableId, pluginPanelId, { name: 'empty copy' });
+    expect(res.status).toBe(201);
+
+    const copy = (await getPluginPanel(tableId, res.data.id)).data;
+    expect(copy.name).toBe('empty copy');
+    expect(copy.pluginMap ?? {}).toEqual({});
+  });
+
   describe('plugin panel plugin', () => {
     let pluginId: string;
     beforeEach(async () => {

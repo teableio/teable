@@ -653,6 +653,7 @@
       "pasteSuccessful": "Yapıştırma başarılı",
       "pasteSkippedMembers": "Atlanan erişilemeyen üye sayısı: {{count}}",
       "pasteFailed": "Yapıştırma başarısız",
+      "sharedRowsChanged": "Bu paylaşılan görünümdeki satırlar değişti. Satırları yeniden seçip tekrar deneyin.",
       "pasteNoEditableFields": "Seçili alanlar salt okunurdur, yapıştırma yapılamaz.",
       "filling": "Doldurma...",
       "fillSuccessful": "Doldurma başarılı",

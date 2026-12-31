@@ -659,6 +659,7 @@
       "pasteSuccessful": "ההדבקה הצליחה",
       "pasteSkippedMembers": "מספר החברים הלא זמינים שדולגו: {{count}}",
       "pasteFailed": "ההדבקה נכשלה",
+      "sharedRowsChanged": "השורות בתצוגה המשותפת השתנו. יש לבחור אותן שוב ולנסות מחדש.",
       "pasteNoEditableFields": "השדות שנבחרו הם לקריאה בלבד ולא ניתן להדביק אליהם.",
       "filling": "במילוי...",
       "fillSuccessful": "המילוי הצליח",

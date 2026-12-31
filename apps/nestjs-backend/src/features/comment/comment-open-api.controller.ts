@@ -26,6 +26,7 @@ import {
 } from '@teable/openapi';
 import { ZodValidationPipe } from '../../zod.validation.pipe';
 import { AllowAnonymous } from '../auth/decorators/allow-anonymous.decorator';
+import { DenyBaseShare } from '../auth/decorators/allow-base-share.decorator';
 import { Permissions } from '../auth/decorators/permissions.decorator';
 import { UseV2Feature } from '../canary/decorators/use-v2-feature.decorator';
 import { V2FeatureGuard } from '../canary/guards/v2-feature.guard';
@@ -33,8 +34,11 @@ import { V2IndicatorInterceptor } from '../canary/interceptors/v2-indicator.inte
 import { CommentOpenApiV2Service } from './comment-open-api-v2.service';
 import { CommentOpenApiService } from './comment-open-api.service';
 
+// Comments show who works on a project and what they discuss, so share pages leave them out.
+// Reading them takes no more than record|read, which every share has: hence the mark.
 @Controller('api/comment/:tableId')
 @AllowAnonymous()
+@DenyBaseShare()
 export class CommentOpenApiController {
   constructor(
     private readonly commentOpenApiService: CommentOpenApiService,

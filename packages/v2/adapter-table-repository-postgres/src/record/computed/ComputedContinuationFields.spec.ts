@@ -1,4 +1,4 @@
-import { FieldId } from '@teable/v2-core';
+import { BaseId, FieldId } from '@teable/v2-core';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -8,6 +8,8 @@ import {
 import type { ComputedUpdatePlan } from './ComputedUpdatePlanner';
 
 const fieldId = (suffix: string) => FieldId.create(`fld${suffix.repeat(16)}`)._unsafeUnwrap();
+
+const baseId = BaseId.create(`bse${'a'.repeat(16)}`)._unsafeUnwrap();
 
 describe('collectContinuationFieldIds', () => {
   it('continues only from fields whose values actually changed', () => {
@@ -21,6 +23,7 @@ describe('collectContinuationFieldIds', () => {
     expect(
       collectContinuationFieldIds(plan, [
         {
+          baseId,
           tableId: 'tblxxxxxxxxxxxxxxxx',
           recordChanges: [
             {
@@ -45,6 +48,7 @@ describe('collectContinuationFieldIds', () => {
     expect(
       collectContinuationFieldIds(plan, [
         {
+          baseId,
           tableId: 'tblxxxxxxxxxxxxxxxx',
           recordChanges: [
             {
@@ -101,6 +105,7 @@ describe('collectContinuationFieldIdsFromExecutedSteps', () => {
         [{ tableId: {} as never, fieldIds: [lookup], level: 0 }],
         [
           {
+            baseId,
             tableId: 'tblxxxxxxxxxxxxxxxx',
             recordChanges: [
               {
@@ -129,6 +134,7 @@ describe('collectContinuationFieldIdsFromExecutedSteps', () => {
     expect(
       collectContinuationFieldIdsFromExecutedSteps(plan, plan.steps, [
         {
+          baseId,
           tableId: 'tblxxxxxxxxxxxxxxxx',
           recordChanges: [
             {
@@ -159,6 +165,7 @@ describe('collectContinuationFieldIdsFromExecutedSteps', () => {
         [],
         [
           {
+            baseId,
             tableId: 'tblxxxxxxxxxxxxxxxx',
             recordChanges: [
               {
@@ -187,6 +194,7 @@ describe('collectContinuationFieldIdsFromExecutedSteps', () => {
         [{ tableId: {} as never, fieldIds: [formula], level: 1 }],
         [
           {
+            baseId,
             tableId: 'tblxxxxxxxxxxxxxxxx',
             recordChanges: [
               {

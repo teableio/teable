@@ -37,9 +37,14 @@ import {
   COPY_BASE_SHARE,
   COPY_BY_ID_URL,
   copyBaseShare,
+  CREATE_COMMENT,
+  CREATE_COMMENT_REACTION,
+  CREATE_COMMENT_SUBSCRIBE,
   createBase,
   createBaseNode,
   createBaseShare,
+  createComment,
+  createCommentSubscribe,
   createDashboard,
   createPlugin,
   CREATE_RECORD,
@@ -48,6 +53,10 @@ import {
   createSpace,
   CREATE_VIEW,
   createView as createViewApi,
+  CommentNodeType,
+  DELETE_COMMENT,
+  DELETE_COMMENT_REACTION,
+  DELETE_COMMENT_SUBSCRIBE,
   DELETE_RECORD_URL,
   DISABLE_SHARE_VIEW,
   DUPLICATE_URL,
@@ -69,9 +78,15 @@ import {
   GET_BASE_LEVEL_SHARE,
   GET_BASE_SHARE,
   GET_BASE_SHARE_BY_NODE_ID,
+  GET_COMMENT_ATTACHMENT_URL,
+  GET_COMMENT_COUNT,
+  GET_COMMENT_DETAIL,
+  GET_COMMENT_LIST,
+  GET_COMMENT_SUBSCRIBE,
   GET_DASHBOARD,
   GET_DASHBOARD_INSTALL_PLUGIN,
   GET_DASHBOARD_LIST,
+  GET_RECORD_COMMENT_COUNT,
   GET_RECORDS_URL,
   GET_TABLE,
   RECORD_GET_COLLABORATORS,
@@ -82,6 +97,8 @@ import {
   GET_VIEW_FILTER_LINK_RECORDS,
   getBaseNodeList,
   getBaseShareByNodeId,
+  getCommentList,
+  getCommentSubscribe,
   getFields,
   getRecordGetCollaborators,
   getTableList,
@@ -106,6 +123,7 @@ import {
   SHARE_VIEW_ID_HEADER,
   submitPlugin,
   TEMPORARY_PASTE_URL,
+  UPDATE_COMMENT,
   UPDATE_RECORD,
   UPDATE_RECORDS,
   updateBaseShare,
@@ -1741,6 +1759,66 @@ describe('BaseShareController (e2e)', () => {
       expect(permRes.data.record['record|delete']).toBe(true);
       // Excluded: view|share must be denied
       expect(permRes.data.view['view|share']).toBeFalsy();
+      expect(permRes.data.record['record|comment']).toBeFalsy();
+    });
+
+    it('keeps the comments of a shared record out of the share, and leaves them to members', async () => {
+      const share = await createBaseShare(editBaseId, { nodeId: editTableNodeId });
+      createdShareIds.push(share.data.shareId);
+      await updateBaseShare(editBaseId, share.data.shareId, { allowEdit: true });
+      const headers = { [BASE_SHARE_ID_HEADER]: share.data.shareId };
+      const recordId = (await getRecords(editTableId)).records[0].id;
+      const content = (value: string) => [
+        {
+          type: CommentNodeType.Paragraph as const,
+          children: [{ type: CommentNodeType.Text as const, value }],
+        },
+      ];
+      const { data: comment } = await createComment(editTableId, recordId, {
+        content: content('for members'),
+        quoteId: null,
+      });
+      await createCommentSubscribe(editTableId, recordId);
+
+      const ids = { tableId: editTableId, recordId, commentId: comment.id };
+      const routes: [method: 'get' | 'post' | 'patch' | 'delete', url: string, data?: unknown][] = [
+        ['get', urlBuilder(GET_COMMENT_LIST, ids)],
+        ['get', urlBuilder(GET_COMMENT_DETAIL, ids)],
+        ['get', urlBuilder(GET_RECORD_COMMENT_COUNT, ids)],
+        ['post', urlBuilder(GET_COMMENT_COUNT, ids), { recordIds: [recordId] }],
+        ['get', urlBuilder(GET_COMMENT_ATTACHMENT_URL, { ...ids, path: 'comment%2Fimage' })],
+        ['get', urlBuilder(GET_COMMENT_SUBSCRIBE, ids)],
+        ['post', urlBuilder(CREATE_COMMENT_SUBSCRIBE, ids)],
+        ['delete', urlBuilder(DELETE_COMMENT_SUBSCRIBE, ids)],
+        ['post', urlBuilder(CREATE_COMMENT, ids), { content: content('shared'), quoteId: null }],
+        ['patch', urlBuilder(UPDATE_COMMENT, ids), { content: content('shared') }],
+        ['patch', urlBuilder(CREATE_COMMENT_REACTION, ids), { reaction: '👍' }],
+        ['delete', urlBuilder(DELETE_COMMENT_REACTION, ids), { reaction: '👍' }],
+        ['delete', urlBuilder(DELETE_COMMENT, ids)],
+      ];
+      // A visitor who never signed in, one the share lets edit, and the owner on the share page
+      for (const [who, client] of Object.entries({ anonymousUser, loggedInUser, owner: axios })) {
+        for (const [method, url, data] of routes) {
+          const res = await client.request<{ message?: string }>({
+            method,
+            url,
+            data,
+            headers,
+            validateStatus: () => true,
+          });
+          expect([res.status, res.data?.message], `${who} ${method} ${url}`).toEqual([
+            403,
+            BASE_SHARE_DENIED_MESSAGE,
+          ]);
+        }
+      }
+
+      const { comments } = (await getCommentList(editTableId, recordId, {})).data;
+      expect(comments.map(({ id, reaction }) => [id, reaction])).toEqual([[comment.id, undefined]]);
+      expect(comments[0].content).toMatchObject(content('for members'));
+      expect((await getCommentSubscribe(editTableId, recordId)).data).toMatchObject({
+        createdBy: globalThis.testConfig.userId,
+      });
     });
 
     it('does not let an editing share visitor share a view by creating or copying it', async () => {

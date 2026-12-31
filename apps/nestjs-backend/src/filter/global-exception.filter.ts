@@ -363,8 +363,8 @@ export class GlobalExceptionFilter implements ExceptionFilter {
   private isClientRejection(exception: Error | HttpException) {
     return (
       exception instanceof BadRequestException ||
-      // a localized 400 is the same client rejection, just with translatable copy
-      (exception instanceof CustomHttpException && exception.getStatus() === 400) ||
+      // a localized 400 or 404 is the same client rejection, just with translatable copy
+      (exception instanceof CustomHttpException && [400, 404].includes(exception.getStatus())) ||
       exception instanceof UnauthorizedException ||
       exception instanceof ForbiddenException ||
       exception instanceof NotFoundException ||

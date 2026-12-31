@@ -2,6 +2,10 @@ import { inject, injectable } from '@teable/v2-di';
 import { err, ok, safeTry } from 'neverthrow';
 import type { Result } from 'neverthrow';
 
+import {
+  FieldSnapshotLinkOrders,
+  snapshotLinkValue,
+} from '../application/services/FieldSnapshotLinkOrders';
 import { ForeignTableLoaderService } from '../application/services/ForeignTableLoaderService';
 import { areRecordFieldValuesEqual } from '../application/services/RecordFieldValueEquality';
 import {
@@ -157,6 +161,7 @@ const restoredFieldId = (field: unknown): string | undefined =>
 
 const normalizeRestoredCell = (value: unknown, fieldType: string | undefined): unknown => {
   if (value == null) return value;
+  if (fieldType === 'link') return snapshotLinkValue(value);
   if (fieldType === 'date') {
     const time = value instanceof Date ? value.getTime() : Date.parse(String(value));
     return Number.isNaN(time) ? value : time;
@@ -1267,7 +1272,8 @@ export class RestoreFieldStreamApplicationService {
       }
       const chunk = page.value;
       if (chunk.length === 0) continue;
-      const writable = await this.filterStoredLinks(context, storedLinks, chunk);
+      const orders = new FieldSnapshotLinkOrders();
+      const writable = await this.filterStoredLinks(context, storedLinks, chunk, orders);
       if (writable.isErr()) {
         return err({ error: writable.error, batchIndex, processedCount, updatedCount });
       }
@@ -1280,6 +1286,7 @@ export class RestoreFieldStreamApplicationService {
         context,
         async (transactionContext) =>
           this.tableRecordRepository.updateManyStream(transactionContext, table, [batchResult], {
+            snapshotLinkOrder: orders.get,
             deferComputedUpdates: command.deferComputedUpdates,
             enqueueDeferredComputedUpdates: command.enqueueDeferredComputedUpdates,
             skipComputedUpdates: command.skipComputedUpdates,
@@ -1329,7 +1336,8 @@ export class RestoreFieldStreamApplicationService {
   private async filterStoredLinks(
     context: ExecutionContextPort.IExecutionContext,
     filters: ReadonlyMap<string, StoredLinkFilter>,
-    records: ReadonlyArray<FieldTrashRepositoryPort.FieldTrashRecordSnapshot>
+    records: ReadonlyArray<FieldTrashRepositoryPort.FieldTrashRecordSnapshot>,
+    orders: FieldSnapshotLinkOrders
   ): Promise<
     Result<ReadonlyArray<FieldTrashRepositoryPort.FieldTrashRecordSnapshot>, DomainError>
   > {
@@ -1337,7 +1345,11 @@ export class RestoreFieldStreamApplicationService {
     for (const [fieldId, filter] of filters) {
       const values = await filter(
         context,
-        result.map((record) => record.fields?.[fieldId] ?? null)
+        result.map((record) => {
+          const value = record.fields?.[fieldId] ?? null;
+          orders.capture(record.id, fieldId, value);
+          return value;
+        })
       );
       if (values.isErr()) return err(values.error);
       result = result.map((record, index) =>

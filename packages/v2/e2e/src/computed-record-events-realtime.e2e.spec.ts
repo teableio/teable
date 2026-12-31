@@ -32,6 +32,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import WebSocket, { WebSocketServer } from 'ws';
 
 import { createE2eTestContainer } from './shared/createE2eTestContainer';
+import { createExpressBasesHost } from './shared/expressBasesHost';
+import { createE2eBaseFixture } from './shared/globalTestContext';
 import { createShareDbRealtimeConfig } from './shared/shareDbRealtimeConfig';
 
 type ShareDbRuntime = {
@@ -774,6 +776,7 @@ describe('[C14][S19] v2 computed record events and realtime projection (e2e)', (
     app.use(
       createV2ExpressRouter({
         createContainer: () => testContainer.container,
+        basesHost: createExpressBasesHost(testContainer, executionContext),
         createExecutionContext: () => executionContext,
       })
     );
@@ -920,6 +923,74 @@ describe('[C14][S19] v2 computed record events and realtime projection (e2e)', (
       }
     }
   );
+
+  it('removes a nonmatching cross-base order from an open conditional lookup', async () => {
+    const space = await testContainer.metaDb
+      .selectFrom('base')
+      .select('space_id')
+      .where('id', '=', baseId)
+      .executeTakeFirstOrThrow();
+    if (!space.space_id) throw new Error('Test base has no fixture space');
+    const hostBase = await createE2eBaseFixture(baseUrl, space.space_id, 'Lookup destination');
+    const name = createFieldId();
+    const amount = createFieldId();
+    const orders = await createTable({
+      baseId,
+      name: 'Orders',
+      fields: [
+        { type: 'singleLineText', id: name, name: 'Order', isPrimary: true },
+        { type: 'number', id: amount, name: 'Amount' },
+      ],
+    });
+    const first = await createRecord(orders.id, { [name]: 'First', [amount]: 7 });
+    await createRecord(orders.id, { [name]: 'Second', [amount]: 7 });
+    const label = createFieldId();
+    const lookup = createFieldId();
+    const host = await createTable({
+      baseId: hostBase.id,
+      name: 'Matches',
+      fields: [
+        { type: 'singleLineText', id: label, name: 'Label', isPrimary: true },
+        {
+          type: 'conditionalLookup',
+          id: lookup,
+          name: 'Matching orders',
+          options: {
+            foreignTableId: orders.id,
+            lookupFieldId: name,
+            condition: {
+              filter: {
+                conjunction: 'and',
+                filterSet: [{ fieldId: amount, operator: 'is', value: 7 }],
+              },
+            },
+          },
+        },
+      ],
+    });
+    const row = await createRecord(host.id, { [label]: 'Matches' });
+    await drainOutbox(testContainer);
+
+    const socket = new WebSocket(shareDbUrl);
+    const connection = new Connection(socket as Socket);
+    const doc: Doc<RecordSnapshot> = connection.get(`rec_${host.id}`, row.id);
+    try {
+      const { promise, resolve, reject } = Promise.withResolvers<void>();
+      doc.subscribe((error) => (error ? reject(error) : resolve()));
+      await promise;
+      expect(doc.data.fields[lookup]).toEqual(expect.arrayContaining(['First', 'Second']));
+      await updateRecord(orders.id, first.id, { [amount]: 8 });
+      await drainOutbox(testContainer);
+
+      const [stored] = await listRecords(host.id);
+      expect(stored.fields[lookup]).toEqual(['Second']);
+      await expect.poll(() => doc.data.fields[lookup]).toEqual(['Second']);
+    } finally {
+      doc.destroy();
+      connection.close();
+      socket.close();
+    }
+  });
 
   for (const testCase of cases) {
     it(`emits computed record updates and projects ${testCase.label} changes`, async () => {

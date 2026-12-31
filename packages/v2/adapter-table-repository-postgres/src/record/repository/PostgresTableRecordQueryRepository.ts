@@ -79,6 +79,7 @@ import { v2RecordRepositoryPostgresTokens } from '../di/tokens';
 import {
   applyStoredFieldOrderByClause,
   buildStoredFieldValueExpression,
+  fieldSnapshotSource,
   buildStoredFieldOrderByClauses,
   FieldOutputColumnVisitor,
   resolvePinyinOrderByKind,
@@ -1111,12 +1112,30 @@ export class PostgresTableRecordQueryRepository
         if (options?.idsOnly) {
           queryBuilder.idsOnly?.();
         }
-        if (options?.valuesOnly) {
-          queryBuilder.valuesOnly?.();
-        }
-
         const dbTableName = yield* table.dbTableName();
         const tableName = yield* dbTableName.value();
+        if (options?.valuesOnly) {
+          let snapshotSource: RawBuilder<unknown> | undefined;
+          if (options.snapshotLinkOrders && options.projectionFieldIds) {
+            const ids = new Set(options.projectionFieldIds.map((id) => id.toString()));
+            const columns = table
+              .getFields()
+              .filter((field) => ids.has(field.id().toString()))
+              .map((field) => ({
+                field,
+                column: field
+                  .dbFieldName()
+                  .andThen((name) => name.value())
+                  .unwrapOr(field.id().toString()),
+              }));
+            snapshotSource = await fieldSnapshotSource(
+              getPostgresTransaction<DynamicDB>(context, 'data') ?? this.db,
+              tableName,
+              columns
+            );
+          }
+          queryBuilder.valuesOnly?.(snapshotSource);
+        }
         const sourceTableName = readQuerySource?.tableName ?? tableName;
         const [schemaName, tableNameOnly] = tableName.split('.');
         const dynamicDb = this.db as unknown as Kysely<DynamicDB>;

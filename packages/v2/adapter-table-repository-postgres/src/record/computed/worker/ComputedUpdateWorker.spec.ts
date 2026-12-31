@@ -288,6 +288,7 @@ describe('ComputedUpdateWorker', () => {
               ok({
                 changesByStep: [
                   {
+                    baseId: BaseId.create(BASE_ID)._unsafeUnwrap(),
                     tableId: TABLE_ID,
                     recordChanges: recordIds.map((id) => ({
                       recordId: id.toString(),
@@ -2101,6 +2102,7 @@ describe('ComputedUpdateWorker', () => {
           ok({
             changesByStep: [
               {
+                baseId: BaseId.create(BASE_ID)._unsafeUnwrap(),
                 tableId: TABLE_ID,
                 recordChanges: [
                   {
@@ -2169,6 +2171,7 @@ describe('ComputedUpdateWorker', () => {
           ok({
             changesByStep: [
               {
+                baseId: BaseId.create(BASE_ID)._unsafeUnwrap(),
                 tableId: TABLE_ID,
                 recordChanges: [
                   {
@@ -2462,6 +2465,7 @@ describe('ComputedUpdateWorker', () => {
             ok({
               changesByStep: [
                 {
+                  baseId: BaseId.create(BASE_ID)._unsafeUnwrap(),
                   tableId: TABLE_ID,
                   recordChanges: [
                     {
@@ -4582,6 +4586,7 @@ describe('ComputedUpdateWorker dirty-record budget', () => {
       ok({
         changesByStep: [
           {
+            baseId: BaseId.create(BASE_ID)._unsafeUnwrap(),
             tableId: TABLE_ID_B,
             recordChanges: [
               {
@@ -4767,6 +4772,7 @@ describe('ComputedUpdateWorker dirty-record budget', () => {
       ok({
         changesByStep: [
           {
+            baseId: BaseId.create(BASE_ID)._unsafeUnwrap(),
             tableId: TABLE_ID_B,
             recordChanges: [
               {

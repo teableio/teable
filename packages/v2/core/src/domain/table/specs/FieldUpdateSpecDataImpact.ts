@@ -1,6 +1,6 @@
 import type { ISpecification } from '../../shared/specification/ISpecification';
 import type { Table } from '../Table';
-import type { ITableSpecVisitor } from './ITableSpecVisitor';
+import { UpdateAttachmentPublicAccessSpec } from './field-updates/UpdateAttachmentPublicAccessSpec';
 import { UpdateButtonColorSpec } from './field-updates/UpdateButtonColorSpec';
 import { UpdateButtonLabelSpec } from './field-updates/UpdateButtonLabelSpec';
 import { UpdateButtonMaxCountSpec } from './field-updates/UpdateButtonMaxCountSpec';
@@ -12,6 +12,7 @@ import { UpdateFormulaFormattingSpec } from './field-updates/UpdateFormulaFormat
 import { UpdateFormulaShowAsSpec } from './field-updates/UpdateFormulaShowAsSpec';
 import { UpdateLongTextDefaultValueSpec } from './field-updates/UpdateLongTextDefaultValueSpec';
 import { UpdateLongTextShowAsSpec } from './field-updates/UpdateLongTextShowAsSpec';
+import { UpdateLookupOptionsSpec } from './field-updates/UpdateLookupOptionsSpec';
 import { UpdateMultipleSelectAutoNewOptionsSpec } from './field-updates/UpdateMultipleSelectAutoNewOptionsSpec';
 import { UpdateMultipleSelectDefaultValueSpec } from './field-updates/UpdateMultipleSelectDefaultValueSpec';
 import { UpdateNumberDefaultValueSpec } from './field-updates/UpdateNumberDefaultValueSpec';
@@ -28,7 +29,7 @@ import { UpdateSingleSelectAutoNewOptionsSpec } from './field-updates/UpdateSing
 import { UpdateSingleSelectDefaultValueSpec } from './field-updates/UpdateSingleSelectDefaultValueSpec';
 import { UpdateUserDefaultValueSpec } from './field-updates/UpdateUserDefaultValueSpec';
 import { UpdateUserNotificationSpec } from './field-updates/UpdateUserNotificationSpec';
-import { UpdateAttachmentPublicAccessSpec } from './field-updates/UpdateAttachmentPublicAccessSpec';
+import type { ITableSpecVisitor } from './ITableSpecVisitor';
 import { TableUpdateFieldAiConfigSpec } from './TableUpdateFieldAiConfigSpec';
 import { TableUpdateFieldDbFieldNameSpec } from './TableUpdateFieldDbFieldNameSpec';
 import { TableUpdateFieldDescriptionSpec } from './TableUpdateFieldDescriptionSpec';
@@ -87,7 +88,8 @@ const nonDataAffectingSpecClasses = [
  * cell data. Conservative: only specs known to be metadata/display-only
  * return false.
  *
- * Two specs are predicate-dependent rather than absolute:
+ * Some specs are predicate-dependent rather than absolute:
+ * - replaying a lookup display change leaves the stored values untouched;
  * - reducing a rating max clamps stored cells (`UPDATE ... WHERE col > max`),
  *   while raising it touches nothing;
  * - both setting and clearing hasError require a computed-value refresh: setting
@@ -97,6 +99,9 @@ const nonDataAffectingSpecClasses = [
 export const fieldUpdateSpecRequiresDataRewrite = (
   spec: ISpecification<Table, ITableSpecVisitor>
 ): boolean => {
+  if (spec instanceof UpdateLookupOptionsSpec) {
+    return !spec.displayOnly;
+  }
   if (spec instanceof UpdateRatingMaxSpec) {
     return spec.isMaxReducing();
   }

@@ -5,7 +5,7 @@ import type { TestingModule } from '@nestjs/testing';
 import { Test } from '@nestjs/testing';
 import type { IRole } from '@teable/core';
 import { getPermissions, HttpErrorCode, Role } from '@teable/core';
-import { PrismaService } from '@teable/db-main-prisma';
+import { Prisma, PrismaService } from '@teable/db-main-prisma';
 import { CollaboratorType, PrincipalType } from '@teable/openapi';
 import { ClsService } from 'nestjs-cls';
 import { vi } from 'vitest';
@@ -817,7 +817,7 @@ describe('InvitationService', () => {
 
       expect(result).toEqual({ invitationId: mockInvitationId, role: Role.Viewer });
       expect(prismaService.invitation.findFirst).toHaveBeenCalledWith({
-        where: { id: mockInvitationId, type: 'link', baseId: mockBaseId },
+        where: { id: mockInvitationId, type: 'link', baseId: mockBaseId, deletedTime: null },
         select: { role: true },
       });
       expect(auditRows()).toEqual([
@@ -833,6 +833,44 @@ describe('InvitationService', () => {
           },
         }),
       ]);
+    });
+
+    it.each([
+      [
+        'deleting',
+        () =>
+          invitationService.deleteInvitationLink({
+            invitationId: mockInvitationId,
+            resourceId: mockBaseId,
+            resourceType: CollaboratorType.Base,
+          }),
+      ],
+      [
+        'changing the role of',
+        () =>
+          invitationService.updateInvitationLink({
+            invitationId: mockInvitationId,
+            role: Role.Viewer,
+            resourceId: mockBaseId,
+            resourceType: CollaboratorType.Base,
+          }),
+      ],
+    ])('answers 404 to %s a link that is already deleted', async (_, act) => {
+      // A deleted link keeps its row, so only a query that asks for deletedTime null misses it.
+      const link = { id: mockInvitationId, role: Role.Editor };
+      const isAskedForLive = (args: any) => args.where.deletedTime === null;
+      prismaService.invitation.findFirst.mockImplementation((async (args: any) =>
+        isAskedForLive(args) ? null : link) as any);
+      prismaService.invitation.update.mockImplementation((async (args: any) => {
+        if (!isAskedForLive(args)) return link;
+        throw new Prisma.PrismaClientKnownRequestError('No record was found for an update.', {
+          code: 'P2025',
+          clientVersion: 'test',
+        });
+      }) as any);
+
+      await expect(runAsOwner(act)).rejects.toMatchObject({ code: HttpErrorCode.NOT_FOUND });
+      expect(auditRows()).toEqual([]);
     });
 
     it('does not audit a same-role link update', async () => {

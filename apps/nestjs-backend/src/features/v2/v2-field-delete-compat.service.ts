@@ -511,7 +511,11 @@ const recordValueColumns = (
     dbTableName = tableName.value;
     // The snapshot reads a field without a physical name from its id, as does this copy.
     const column = field.value.dbFieldName().andThen((name) => name.value());
-    columns.push({ fieldId, column: column.isOk() ? column.value : fieldId });
+    columns.push({
+      fieldId,
+      column: column.isOk() ? column.value : fieldId,
+      ...(snapshot.field.type === 'link' ? { field: field.value } : {}),
+    });
   }
   return ok(dbTableName === undefined ? undefined : { dbTableName, columns });
 };

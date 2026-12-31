@@ -14,6 +14,7 @@ import type {
 import { ClsService } from 'nestjs-cls';
 import { CustomHttpException } from '../../custom.exception';
 import type { IClsStore } from '../../types/cls';
+import { rowNotFoundAs } from '../../utils/row-not-found';
 import { updateOrder } from '../../utils/update-order';
 import { getPublicFullStorageUrl } from '../attachments/plugins/utils';
 import { AuditScope } from '../audit/audit-scope';
@@ -245,6 +246,14 @@ export class PluginContextMenuService {
     };
   }
 
+  private pluginInstallNotFound() {
+    return new CustomHttpException('Plugin install not found', HttpErrorCode.NOT_FOUND, {
+      localization: {
+        i18nKey: 'httpErrors.pluginInstall.notFound',
+      },
+    });
+  }
+
   async renamePluginContextMenu(
     tableId: string,
     pluginInstallId: string,
@@ -252,17 +261,19 @@ export class PluginContextMenuService {
   ) {
     const { name } = body;
     const baseId = await this.getBaseId(tableId);
-    const res = await this.prismaService.pluginInstall.update({
-      where: {
-        id: pluginInstallId,
-        baseId,
-        positionId: tableId,
-        position: PluginPosition.ContextMenu,
-      },
-      data: {
-        name,
-      },
-    });
+    const res = await this.prismaService.pluginInstall
+      .update({
+        where: {
+          id: pluginInstallId,
+          baseId,
+          positionId: tableId,
+          position: PluginPosition.ContextMenu,
+        },
+        data: {
+          name,
+        },
+      })
+      .catch(rowNotFoundAs(() => this.pluginInstallNotFound()));
     return {
       pluginInstallId: res.id,
       name: res.name,
@@ -276,15 +287,17 @@ export class PluginContextMenuService {
   ) {
     const { storage } = body;
     const baseId = await this.getBaseId(tableId);
-    const res = await this.prismaService.pluginInstall.update({
-      where: {
-        id: pluginInstallId,
-        baseId,
-        positionId: tableId,
-        position: PluginPosition.ContextMenu,
-      },
-      data: { storage: JSON.stringify(storage) },
-    });
+    const res = await this.prismaService.pluginInstall
+      .update({
+        where: {
+          id: pluginInstallId,
+          baseId,
+          positionId: tableId,
+          position: PluginPosition.ContextMenu,
+        },
+        data: { storage: JSON.stringify(storage) },
+      })
+      .catch(rowNotFoundAs(() => this.pluginInstallNotFound()));
     return {
       tableId,
       pluginInstallId: res.id,
@@ -298,14 +311,16 @@ export class PluginContextMenuService {
       await prisma.pluginContextMenu.deleteMany({
         where: { pluginInstallId, tableId },
       });
-      return prisma.pluginInstall.delete({
-        where: {
-          id: pluginInstallId,
-          baseId,
-          positionId: tableId,
-          position: PluginPosition.ContextMenu,
-        },
-      });
+      return prisma.pluginInstall
+        .delete({
+          where: {
+            id: pluginInstallId,
+            baseId,
+            positionId: tableId,
+            position: PluginPosition.ContextMenu,
+          },
+        })
+        .catch(rowNotFoundAs(() => this.pluginInstallNotFound()));
     });
     await this.audit.emitAtomic({
       action: 'plugin.uninstall',

@@ -2028,6 +2028,7 @@ describe('PostgresTableRecordRepository hybrid/async computed update', () => {
       ok({
         changesByStep: [
           {
+            baseId: table.baseId(),
             tableId: tableId.toString(),
             recordChanges: [
               {
@@ -2626,6 +2627,7 @@ describe('PostgresTableRecordRepository hybrid/async computed update', () => {
         ok({
           changesByStep: [
             {
+              baseId: table.baseId(),
               tableId: tableId.toString(),
               recordChanges: [
                 {

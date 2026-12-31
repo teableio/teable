@@ -659,6 +659,7 @@
       "pasteSuccessful": "Incolla riuscita",
       "pasteSkippedMembers": "Membri non disponibili ignorati: {{count}}",
       "pasteFailed": "Incolla fallita",
+      "sharedRowsChanged": "Le righe di questa vista condivisa sono cambiate. Selezionale di nuovo e riprova.",
       "pasteNoEditableFields": "I campi selezionati sono di sola lettura e non consentono l’incolla.",
       "filling": "Riempimento in corso...",
       "fillSuccessful": "Riempimento riuscito",

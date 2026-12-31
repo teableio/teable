@@ -315,6 +315,7 @@ export const buildPhysicalTableDuplicatePlan = (params: {
     }
 
     return ok({
+      sourceTableId: params.sourceTable.id(),
       sourceTableName,
       targetTableName,
       columns,
