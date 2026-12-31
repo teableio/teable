@@ -1524,6 +1524,18 @@ export class FormulaSqlPgExpressionBuilder {
     }
 
     const textValue = this.coerceToString(base);
+    const textLiteral = this.getStringLiteralValue(textValue);
+    if (textLiteral && /^\d{4}-\d{2}-\d{2}$/.test(textLiteral)) {
+      const valueSql = this.interpretTimestampInFormulaTimeZone(textValue.valueSql);
+      return makeExpr(
+        valueSql,
+        'datetime',
+        false,
+        textValue.errorConditionSql,
+        textValue.errorMessageSql,
+        textValue.field
+      );
+    }
     const valueSql = this.withValueAlias(textValue.valueSql, (ref) => {
       const textSql = this.budget.sql`(${ref})::text`;
       const validTimestamptz = this.typeValidation.isValidForType(

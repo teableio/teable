@@ -264,6 +264,34 @@ describe('DATETIME_PARSE without custom format uses formula time zone', () => {
   });
 });
 
+describe('date-only text uses the formula time zone', () => {
+  let container: IV2NodeTestContainer | undefined;
+  let testTable: FormulaTestTable;
+
+  beforeAll(async () => {
+    container = await createFormulaTestContainer();
+    testTable = await createFormulaTestTable(
+      container,
+      [
+        {
+          name: 'DateDifference',
+          expression: 'DATETIME_DIFF("2026-12-16 09:00", "2026-12-16", "hour")',
+        },
+      ],
+      { formulaTimeZone: 'America/New_York', profile: 'minimal' }
+    );
+  });
+
+  afterAll(async () => {
+    await container?.dispose();
+  });
+
+  it('interprets a date-only literal locally instead of as UTC', async () => {
+    const context = await buildFormulaSnapshotContext(testTable, 'DateDifference');
+    expect(Number(context.result)).toBe(9);
+  });
+});
+
 const runDateFunctionSuite = (
   label: string,
   cases: ReadonlyArray<DateFunctionCase>,
