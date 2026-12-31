@@ -1649,7 +1649,8 @@
       "invalid": "La licence n'est pas valide",
       "instanceIdMismatch": "L'ID d'instance entrant ne correspond pas à l'ID d'instance de l'instance actuelle",
       "expired": "La licence a expiré",
-      "userLimitExceeded": "Le nombre d'utilisateurs dans l'instance actuelle dépasse la limite de sièges de la licence. Veuillez désactiver certains utilisateurs ou mettre à niveau la licence"
+      "userLimitExceeded": "Le nombre d'utilisateurs dans l'instance actuelle dépasse la limite de sièges de la licence. Veuillez désactiver certains utilisateurs ou mettre à niveau la licence",
+      "boughtWithAnotherAccount": "Cette instance dispose déjà d'une licence achetée avec un autre compte. Connectez-vous avec ce compte pour la gérer ou contactez le support Teable."
     },
     "domainVerification": {
       "notFound": "Aucun code de vérification de domaine trouvé",

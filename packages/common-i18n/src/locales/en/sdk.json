@@ -1650,7 +1650,8 @@
       "invalid": "The license is invalid",
       "instanceIdMismatch": "The incoming instanceId does not match the current instance's instanceId",
       "expired": "The license is expired",
-      "userLimitExceeded": "The number of users in the current instance exceeds the seat limit of the license. Please deactivate some users or upgrade the license"
+      "userLimitExceeded": "The number of users in the current instance exceeds the seat limit of the license. Please deactivate some users or upgrade the license",
+      "boughtWithAnotherAccount": "This instance already has a license bought with another account. Sign in with that account to manage it, or contact Teable support."
     },
     "domainVerification": {
       "notFound": "No domain verification code found",
