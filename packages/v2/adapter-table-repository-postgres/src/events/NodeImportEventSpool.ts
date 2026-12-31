@@ -1,7 +1,3 @@
-import type { FileHandle, mkdtemp, open, rm } from 'node:fs/promises';
-import type { tmpdir } from 'node:os';
-import type { join } from 'node:path';
-import type { deserialize, serialize } from 'node:v8';
 import {
   BaseId,
   FieldId,
@@ -23,34 +19,7 @@ import {
 } from '@teable/v2-core';
 import { err, ok, safeTry, type Result } from 'neverthrow';
 
-/** The subset of Node builtins this spool uses; type-only, erased from the bundle. */
-type NodeBuiltins = {
-  fsPromises: { mkdtemp: typeof mkdtemp; open: typeof open; rm: typeof rm };
-  os: { tmpdir: typeof tmpdir };
-  path: { join: typeof join };
-  v8: { serialize: typeof serialize; deserialize: typeof deserialize };
-};
-
-let loadedNodeBuiltins: NodeBuiltins | undefined;
-
-/**
- * Resolved on first use through `process.getBuiltinModule` so the adapter barrel
- * stays importable by a browser bundle. This spool itself is Node-only: a
- * browser host must inject a different `IImportEventSpoolFactory`.
- */
-const nodeBuiltins = (): NodeBuiltins => {
-  if (loadedNodeBuiltins) return loadedNodeBuiltins;
-  if (typeof process === 'undefined' || typeof process.getBuiltinModule !== 'function') {
-    throw new Error('NodeImportEventSpool requires a Node host');
-  }
-  loadedNodeBuiltins = {
-    fsPromises: process.getBuiltinModule('node:fs/promises'),
-    os: process.getBuiltinModule('node:os'),
-    path: process.getBuiltinModule('node:path'),
-    v8: process.getBuiltinModule('node:v8'),
-  };
-  return loadedNodeBuiltins;
-};
+import { NodeFileSpool } from '../shared/NodeFileSpool';
 
 type EventBody =
   | {
@@ -215,6 +184,7 @@ const restore = (stored: StoredEvent): Result<IDomainEvent, DomainError> =>
 /** Far more than most operations write, and little of the disk a server has for such files. */
 const DEFAULT_WAITING_BYTE_LIMIT = 512 * 1024 * 1024;
 
+/** Node-only: a browser host must inject a different `IImportEventSpoolFactory`. */
 export class NodeImportEventSpoolFactory implements IImportEventSpoolFactory {
   constructor(
     private readonly rootDirectory?: string,
@@ -222,30 +192,23 @@ export class NodeImportEventSpoolFactory implements IImportEventSpoolFactory {
   ) {}
 
   async create(): Promise<Result<IImportEventSpool, DomainError>> {
-    const node = nodeBuiltins();
-    let directory: string | undefined;
     try {
-      const root = this.rootDirectory ?? node.os.tmpdir();
-      directory = await node.fsPromises.mkdtemp(node.path.join(root, 'teable-import-events-'));
-      const file = await node.fsPromises.open(node.path.join(directory, 'snapshots'), 'wx+', 0o600);
-      return ok(new NodeImportEventSpool(directory, file));
+      return ok(
+        new NodeImportEventSpool(
+          await NodeFileSpool.create('teable-import-events-', this.rootDirectory)
+        )
+      );
     } catch (error) {
-      if (directory) await node.fsPromises.rm(directory, { recursive: true, force: true });
       return err(domainError.fromUnknown(error, { code: 'import.event_spool_create_failed' }));
     }
   }
 }
 
 class NodeImportEventSpool implements IImportEventSpool {
-  private written = 0;
-
-  constructor(
-    private readonly directory: string,
-    private readonly file: FileHandle
-  ) {}
+  constructor(private readonly file: NodeFileSpool<StoredEvent[]>) {}
 
   get byteLength(): number {
-    return this.written;
+    return this.file.byteLength;
   }
 
   async append(events: ReadonlyArray<IDomainEvent>): Promise<Result<void, DomainError>> {
@@ -256,13 +219,7 @@ class NodeImportEventSpool implements IImportEventSpool {
         if (result.isErr()) return err(result.error);
         stored.push(result.value);
       }
-      const node = nodeBuiltins();
-      const bytes = node.v8.serialize(stored);
-      const header = new Uint8Array(4);
-      new DataView(header.buffer).setUint32(0, bytes.length, true);
-      await this.file.writeFile(header);
-      await this.file.writeFile(bytes);
-      this.written += header.length + bytes.length;
+      await this.file.append(stored);
       return ok(undefined);
     } catch (error) {
       return err(domainError.fromUnknown(error, { code: 'import.event_spool_write_failed' }));
@@ -271,26 +228,9 @@ class NodeImportEventSpool implements IImportEventSpool {
 
   async *read(): AsyncIterable<Result<ReadonlyArray<IDomainEvent>, DomainError>> {
     try {
-      let position = 0;
-      while (position < this.byteLength) {
-        const header = new Uint8Array(4);
-        await this.readExactly(header, position);
-        position += header.length;
-        const length = new DataView(header.buffer).getUint32(0, true);
-        if (length > this.byteLength - position) {
-          yield err(
-            domainError.infrastructure({
-              code: 'import.event_spool_truncated',
-              message: 'Incomplete import event snapshot',
-            })
-          );
-          return;
-        }
-        const bytes = new Uint8Array(length);
-        await this.readExactly(bytes, position);
-        position += length;
+      for await (const page of this.file.read()) {
         const events: IDomainEvent[] = [];
-        for (const stored of nodeBuiltins().v8.deserialize(bytes) as StoredEvent[]) {
+        for (const stored of page) {
           const result = restore(stored);
           if (result.isErr()) {
             yield err(result.error);
@@ -305,25 +245,7 @@ class NodeImportEventSpool implements IImportEventSpool {
     }
   }
 
-  private async readExactly(buffer: Uint8Array, position: number): Promise<void> {
-    let offset = 0;
-    while (offset < buffer.length) {
-      const { bytesRead } = await this.file.read(
-        buffer,
-        offset,
-        buffer.length - offset,
-        position + offset
-      );
-      if (bytesRead === 0) throw new Error('Unexpected end of import event snapshot');
-      offset += bytesRead;
-    }
-  }
-
-  async dispose(): Promise<void> {
-    try {
-      await this.file.close();
-    } finally {
-      await nodeBuiltins().fsPromises.rm(this.directory, { recursive: true, force: true });
-    }
+  dispose(): Promise<void> {
+    return this.file.dispose();
   }
 }

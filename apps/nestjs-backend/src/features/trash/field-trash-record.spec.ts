@@ -86,6 +86,18 @@ const valuesIn = async (
   return pages.flatMap((page) => [...page._unsafeUnwrap()]);
 };
 
+/** The records of the entry as a restore by hand reads them. */
+const recordsIn = async (repository: V2FieldTrashRepository) => {
+  const trash = (await repository.getFieldTrash(context, tableId, trashId))._unsafeUnwrap();
+  expect(trash.records).toEqual([]);
+  const copy = (await trash.copyRecords!(2))._unsafeUnwrap();
+  const pages = [];
+  for await (const page of copy.pages()) pages.push(page._unsafeUnwrap());
+  await copy.dispose();
+  expect(pages.every((page) => page.length <= 2)).toBe(true);
+  return pages.flat();
+};
+
 describe('field trash record values', () => {
   it('copies stored columns into the trash and reads them back in the API shape', async () => {
     const db = (await createV2PostgresPgliteDb({
@@ -144,7 +156,7 @@ describe('field trash record values', () => {
       expect(
         (await repository.getFieldTrashSnapshotText(context, tableId, trashId))._unsafeUnwrap()
       ).toBe(trash.snapshot);
-      expect(trash.records).toEqual([
+      expect(await recordsIn(repository)).toEqual([
         {
           id: 'rec1',
           fields: { [textId]: 'a', [numberId]: 1, [dateId]: '2026-01-02T03:04:05.000Z' },
@@ -341,8 +353,7 @@ describe('field trash record values', () => {
         'rec2',
       ]);
       // A restore by hand reads all fields at once.
-      const trash = (await repository.getFieldTrash(context, tableId, trashId))._unsafeUnwrap();
-      expect(trash.records.map(({ id }) => id)).toEqual(['rec3', 'rec1', 'rec2']);
+      expect((await recordsIn(repository)).map(({ id }) => id)).toEqual(['rec3', 'rec1', 'rec2']);
       // What links these records from the other table shows them in that order.
       expect(await valuesOf(halfId)).toEqual([
         { recordId: 'recB', value: [{ id: 'rec3' }, { id: 'rec2' }] },
@@ -457,9 +468,7 @@ describe('field trash record values', () => {
       await copy();
 
       const repository = new V2FieldTrashRepository(db as never, db as never);
-      expect(
-        (await repository.getFieldTrash(context, tableId, trashId))._unsafeUnwrap().records
-      ).toEqual([{ id: 'rec1', fields: { [textId]: 'a' } }]);
+      expect(await recordsIn(repository)).toEqual([{ id: 'rec1', fields: { [textId]: 'a' } }]);
       expect(await valuesIn(db, repository, textId)).toEqual([{ recordId: 'rec1', value: 'a' }]);
       expect((await repository.checkFieldTrashRecordValues(context, tableId, trashId)).isOk()).toBe(
         true

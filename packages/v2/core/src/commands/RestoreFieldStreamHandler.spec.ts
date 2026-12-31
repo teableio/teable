@@ -28,6 +28,7 @@ import { LinkFieldConfig } from '../domain/table/fields/types/LinkFieldConfig';
 import { LookupField } from '../domain/table/fields/types/LookupField';
 import { LookupOptions } from '../domain/table/fields/types/LookupOptions';
 import { SingleLineTextField } from '../domain/table/fields/types/SingleLineTextField';
+import type { RecordUpdateResult } from '../domain/table/records/RecordUpdateResult';
 import type { ITableSpecVisitor } from '../domain/table/specs/ITableSpecVisitor';
 import { Table } from '../domain/table/Table';
 import { TableId } from '../domain/table/TableId';
@@ -45,6 +46,7 @@ import {
 } from '../ports/FieldOperationPlugin';
 import type {
   FieldTrashIdentity,
+  FieldTrashRecordSnapshot,
   FieldTrashSnapshot,
   IFieldTrashRepository,
 } from '../ports/FieldTrashRepository';
@@ -1704,11 +1706,39 @@ describe('RestoreFieldStreamApplicationService', () => {
     }
   );
 
-  it('blocks field restore when direct authority matrix plugin denies field creation', async () => {
+  it.each(['text', 'lookup', 'reciprocal'])('blocks a denied %s restore', async (kind) => {
     const baseId = `bse${'h'.repeat(16)}`;
     const tableId = `tbl${'h'.repeat(16)}`;
     const primaryId = `fld${'1'.repeat(16)}`;
     const fieldId = `fld${'2'.repeat(16)}`;
+    const linkId = `fld${'3'.repeat(16)}`;
+    const symmetricId = `fld${'4'.repeat(16)}`;
+    const blocked = { id: fieldId, name: 'Blocked', type: 'singleLineText' };
+    const fields =
+      kind === 'text'
+        ? [blocked]
+        : [
+            {
+              ...blocked,
+              isLookup: true,
+              lookupOptions: {
+                linkFieldId: symmetricId,
+                foreignTableId: tableId,
+                lookupFieldId: primaryId,
+              },
+            },
+            {
+              id: linkId,
+              name: 'Children',
+              type: 'link',
+              options: {
+                relationship: 'manyMany',
+                foreignTableId: tableId,
+                lookupFieldId: primaryId,
+                symmetricFieldId: symmetricId,
+              },
+            },
+          ];
 
     const tableRepo = new InMemoryTableRepo();
     const builder = Table.builder()
@@ -1735,9 +1765,17 @@ describe('RestoreFieldStreamApplicationService', () => {
     const denyAuthorityPlugin: IFieldOperationPlugin<boolean> = {
       name: 'eeAuthorityMatrixFieldOperationAuthz',
       supports: (op) => op === FieldOperationKind.create,
-      prepare: () => ok(false),
+      prepare: (ctx) =>
+        ok(
+          ctx.kind === FieldOperationKind.create &&
+            ctx.payload.candidateField?.id().toString() !==
+              (kind === 'reciprocal' ? symmetricId : fieldId)
+        ),
       guard: (ctx, allowed) =>
-        ctx.target.kind === FieldOperationTargetKind.direct && !allowed
+        ctx.target.kind ===
+          (kind === 'reciprocal'
+            ? FieldOperationTargetKind.sideEffect
+            : FieldOperationTargetKind.direct) && !allowed
           ? err(
               domainError.forbidden({
                 code: 'authority_matrix.field_operation_forbidden',
@@ -1776,7 +1814,7 @@ describe('RestoreFieldStreamApplicationService', () => {
             tableId,
             generation: 'gen-authz',
             snapshot: 'stored snapshot',
-            fields: [{ id: fieldId, name: 'Blocked', type: 'singleLineText' }],
+            fields,
             records: [],
           }),
         deleteFieldTrash: async () => ok(undefined),
@@ -1807,7 +1845,10 @@ describe('RestoreFieldStreamApplicationService', () => {
     const events = await collectEvents(
       service.createStream(
         createContext(),
-        RestoreFieldStreamCommand.create({ tableId, trashId: 'oprAuthz000000001' })._unsafeUnwrap()
+        RestoreFieldStreamCommand.create({
+          tableId,
+          trashId: 'oprAuthz000000001',
+        })._unsafeUnwrap()
       )
     );
 
@@ -1815,7 +1856,9 @@ describe('RestoreFieldStreamApplicationService', () => {
       id: 'error',
       code: 'authority_matrix.field_operation_forbidden',
     });
-    expect(tableRepo.tables[0]!.getField((f) => f.id().toString() === fieldId).isErr()).toBe(true);
+    expect(tableRepo.tables[0]!.getFields().map((field) => field.id().toString())).toEqual([
+      primaryId,
+    ]);
     expect(deletedTrash).toBe(false);
   });
 });
@@ -2052,6 +2095,8 @@ describe('RestoreFieldStreamApplicationService trash snapshot fence', () => {
       commandBus,
       coordination,
       fieldTrashRepository,
+      tableRecordQueryRepository,
+      tableRecordRepository,
       undoHistory,
       order,
       release,
@@ -2270,5 +2315,166 @@ describe('RestoreFieldStreamApplicationService trash snapshot fence', () => {
     expect(harness.commandBus.execute).not.toHaveBeenCalled();
     expect(harness.consumed).toEqual([]);
     expect(harness.release).not.toHaveBeenCalled();
+  });
+
+  describe('of an entry with its records apart from the row', () => {
+    type Page = Result<ReadonlyArray<FieldTrashRecordSnapshot>, DomainError>;
+    const [first, second, third] = ['a', 'b', 'c'].map((letter) => `rec${letter.repeat(16)}`) as [
+      string,
+      string,
+      string,
+    ];
+    const page = (values: Record<string, unknown>): Page =>
+      ok(
+        Object.entries(values).map(([id, value]) => ({ id, fields: { [restoredFieldId]: value } }))
+      );
+    const lost = domainError.unexpected({ message: 'lost' });
+
+    /** The copy of the records has the pages `readCopy` gives, for each time it is read. */
+    const createCopyHarness = (
+      readCopy: (reading: number) => ReadonlyArray<Page>,
+      {
+        existing = [first, second, third],
+        ...input
+      }: Parameters<typeof createHarness>[0] & { existing?: ReadonlyArray<string> } = {}
+    ) => {
+      const harness = createHarness(input);
+      const steps: string[] = [];
+      let readings = 0;
+      const copyRecords = vi.fn(async (pageSize: number) => {
+        steps.push(`copy by ${pageSize}`);
+        return ok({
+          pages: async function* () {
+            for (const [index, copied] of readCopy(readings++).entries()) {
+              steps.push(`read ${index}`);
+              yield copied;
+            }
+          },
+          dispose: async () => {
+            steps.push('dispose');
+          },
+        });
+      });
+      const getFieldTrash = harness.fieldTrashRepository.getFieldTrash;
+      harness.fieldTrashRepository.getFieldTrash = async (...args) =>
+        (await getFieldTrash(...args)).map((trash) => ({ ...trash, copyRecords }));
+      harness.tableRecordQueryRepository.find.mockImplementation(async () =>
+        ok({ records: existing.map((id) => ({ id, fields: {} })), total: existing.length })
+      );
+      harness.tableRecordRepository.updateManyStream.mockImplementation(
+        async (_context, _table, batches, options) => {
+          const [batch] = batches as [Result<ReadonlyArray<RecordUpdateResult>, DomainError>];
+          const written = batch._unsafeUnwrap().map(({ record }) => record.id().toString());
+          steps.push(`write ${written}`);
+          options?.onBatchUpdated?.({ updatedCount: written.length });
+          return ok({ totalUpdated: written.length, updatedRecords: [] });
+        }
+      );
+      const restore = () => collect(harness.service.createStream(createContext(), createCommand()));
+      return { ...harness, copyRecords, restore, steps };
+    };
+
+    it('writes a page before it reads the next one', async () => {
+      const harness = createCopyHarness(() => [
+        page({ [first]: 1, [second]: 2 }),
+        page({ [third]: 3 }),
+      ]);
+
+      const events = await harness.restore();
+
+      expect(events.at(-1)).toEqual({ id: 'done', totalCount: 3, updatedCount: 3 });
+      expect(harness.steps).toEqual([
+        'copy by 500',
+        // What there is to write.
+        'read 0',
+        'read 1',
+        'read 0',
+        `write ${first},${second}`,
+        'read 1',
+        `write ${third}`,
+        'dispose',
+      ]);
+    });
+
+    it('leaves out the records that were deleted since', async () => {
+      const harness = createCopyHarness(
+        () => [page({ [first]: 1 }), page({ [second]: 2, [third]: 3 })],
+        { existing: [second] }
+      );
+
+      expect((await harness.restore()).at(-1)).toEqual({
+        id: 'done',
+        totalCount: 1,
+        updatedCount: 1,
+      });
+      expect(harness.steps.filter((step) => step.startsWith('write'))).toEqual([`write ${second}`]);
+    });
+
+    it('copies nothing for fields whose values are computed', async () => {
+      const harness = createCopyHarness(() => [], {
+        trashFields: [{ ...restoredFieldSnapshot, type: 'autoNumber' }],
+      });
+
+      expect((await harness.restore()).at(-1)).toEqual({
+        id: 'done',
+        totalCount: 0,
+        updatedCount: 0,
+      });
+      expect(harness.copyRecords).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['the same value on two pages', { unique: true }, 'validation.field.unique_existing_values'],
+      ['no value for a record', { notNull: true }, 'validation.field.required_existing_values'],
+    ])('creates no field when its constraints forbid %s', async (_case, constraint, code) => {
+      const harness = createCopyHarness(() => [page({ [first]: 1 }), page({ [second]: 1 })], {
+        trashFields: [{ ...restoredFieldSnapshot, ...constraint }],
+      });
+
+      expect((await harness.restore()).at(-1)).toMatchObject({ id: 'error', code });
+      expect(harness.commandBus.execute).not.toHaveBeenCalled();
+      expect(harness.steps.at(-1)).toBe('dispose');
+    });
+
+    type Harness = ReturnType<typeof createCopyHarness>;
+    it.each<[string, (harness: Harness) => unknown, readCopy?: (reading: number) => Page]>([
+      ['the copy cannot be read', () => undefined, () => err(lost)],
+      [
+        'the copy cannot be read again',
+        () => undefined,
+        (reading) => (reading ? err(lost) : page({})),
+      ],
+      [
+        'the table cannot be asked for the records',
+        (harness) => harness.tableRecordQueryRepository.find.mockResolvedValue(err(lost) as never),
+      ],
+      [
+        'the entry left the trash meanwhile',
+        ({ fieldTrashRepository }) =>
+          vi.mocked(fieldTrashRepository.getFieldTrashSnapshotText).mockResolvedValue(err(lost)),
+      ],
+      [
+        'the field cannot be created',
+        (harness) => harness.commandBus.execute.mockResolvedValue(err(lost) as never),
+      ],
+      [
+        'a page cannot be written',
+        (harness) =>
+          harness.tableRecordRepository.updateManyStream.mockResolvedValue(err(lost) as never),
+      ],
+      [
+        'the entry cannot leave the trash',
+        ({ fieldTrashRepository }) =>
+          vi.mocked(fieldTrashRepository.deleteFieldTrashIfCurrent).mockResolvedValue(err(lost)),
+      ],
+    ])('removes the copy when %s', async (_case, fail, readCopy = () => page({ [first]: 1 })) => {
+      const harness = createCopyHarness((reading) => [page({ [second]: 2 }), readCopy(reading)]);
+      fail(harness);
+
+      expect((await harness.restore()).at(-1)).toMatchObject({ id: 'error', message: 'lost' });
+      expect(harness.steps.filter((step) => step === 'dispose')).toHaveLength(1);
+      expect(harness.steps.at(-1)).toBe('dispose');
+      expect(harness.state.exists).toBe(true);
+    });
   });
 });

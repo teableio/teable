@@ -10,6 +10,7 @@ import { TableId } from '../domain/table/TableId';
 import type { ViewColumnMetaEntry } from '../domain/table/views/ViewColumnMeta';
 import { ViewId } from '../domain/table/views/ViewId';
 import { tableFieldInputSchema } from '../schemas/field';
+import { fieldSnapshotSchema } from './ApplyFieldSnapshotCommand';
 import {
   parseTableFieldSpec,
   resolveTableFieldInputName,
@@ -50,6 +51,10 @@ const createFieldsOptionsSchema = z.object({
     .optional(),
   restoreColumnMeta: z
     .record(z.string(), z.record(z.string(), restoreViewColumnMetaEntrySchema))
+    .optional(),
+  // Only trusted trash snapshots can supply implicit self-link fields needed in this batch.
+  selfLinkRestores: z
+    .record(z.string(), fieldSnapshotSchema.shape.symmetricField.unwrap())
     .optional(),
   linkStorageMode: z.enum(['derive', 'trustedRehydrate']).optional(),
   undoEntry: z.enum(['recorded', 'returned']).optional(),
@@ -105,6 +110,7 @@ export class CreateFieldsCommand extends TableUpdateCommand {
     readonly restoreColumnMeta:
       | Readonly<Record<string, Readonly<Record<string, ViewColumnMetaEntry>>>>
       | undefined,
+    readonly selfLinkRestores: z.output<typeof createFieldsOptionsSchema>['selfLinkRestores'],
     readonly linkStorageMode: LinkStorageMode,
     readonly returnsUndoEntry: boolean
   ) {
@@ -188,6 +194,7 @@ export class CreateFieldsCommand extends TableUpdateCommand {
             [...parsed.data.fields],
             parsedOptions.data.columnMeta,
             parsedOptions.data.restoreColumnMeta,
+            parsedOptions.data.selfLinkRestores,
             parsedOptions.data.linkStorageMode ?? 'derive',
             parsedOptions.data.undoEntry === 'returned'
           )

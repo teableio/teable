@@ -9,6 +9,7 @@ import {
 } from '../application/services/FieldOperationPluginRunner';
 import {
   collectFieldCreationSideEffects,
+  type FieldOperationSideEffect,
   type FieldOperationSideEffectPluginExecutionSet,
   prepareFieldOperationSideEffectPlugins,
 } from '../application/services/FieldOperationSideEffectPluginSupport';
@@ -26,6 +27,10 @@ import type { IDomainEvent } from '../domain/shared/DomainEvent';
 import { DbFieldName } from '../domain/table/fields/DbFieldName';
 import type { Field } from '../domain/table/fields/Field';
 import { FieldId } from '../domain/table/fields/FieldId';
+import { LinkField } from '../domain/table/fields/types/LinkField';
+import { restoreSymmetricColumn } from '../domain/table/fields/visitors/FieldCreationSideEffectVisitor';
+import { ForeignTable } from '../domain/table/ForeignTable';
+import { TableAddFieldSpec } from '../domain/table/specs/TableAddFieldSpec';
 import {
   TableUpdateViewColumnMetaSpec,
   type TableViewColumnMetaUpdate,
@@ -46,7 +51,11 @@ import {
 } from '../ports/TableSchemaCoordination';
 import { v2CoreTokens } from '../ports/tokens';
 import { TraceSpan } from '../ports/TraceSpan';
-import { composeUndoRedoCommands, createUndoRedoCommand } from '../ports/UndoRedoStore';
+import {
+  composeUndoRedoCommands,
+  createUndoRedoCommand,
+  type UndoRedoFieldSnapshot,
+} from '../ports/UndoRedoStore';
 import type { ResolvedTableFieldInput } from '../schemas/field';
 import { CommandHandler, type ICommandHandler } from './CommandHandler';
 import { CreateFieldsCommand } from './CreateFieldsCommand';
@@ -56,6 +65,7 @@ import { withFieldCreationCoordination } from './withFieldCreationCoordination';
 type PlannedField = {
   inputIndex: number;
   field: Field;
+  reciprocal?: LinkField;
   resolvedInput: ResolvedTableFieldInput;
 };
 
@@ -66,6 +76,7 @@ type CreatedPlannedField = {
 
 type BuildBatchUpdateResult = {
   updateResult: TableUpdateResult;
+  reciprocalEffects: ReadonlyArray<FieldOperationSideEffect>;
   createdFieldsInCreationOrder: ReadonlyArray<Field>;
   createdFieldsInInputOrder: ReadonlyArray<Field>;
   createdPlannedFieldsInInputOrder: ReadonlyArray<CreatedPlannedField>;
@@ -147,6 +158,8 @@ export class CreateFieldsHandler implements ICommandHandler<
       let createdFieldsInInputOrder: ReadonlyArray<Field> = [];
       let createdPlannedFieldsInInputOrder: ReadonlyArray<CreatedPlannedField> = [];
       let sourceTable: Table | undefined;
+      let reciprocalEffects: ReadonlyArray<FieldOperationSideEffect> = [];
+      let restoreSnapshots: ReadonlyArray<UndoRedoFieldSnapshot> | undefined;
       let directPluginExecutions: PreparedDirectPluginExecution[] = [];
       let sideEffectPluginExecution: FieldOperationSideEffectPluginExecutionSet | undefined;
 
@@ -165,6 +178,7 @@ export class CreateFieldsHandler implements ICommandHandler<
           if (batchUpdateResult.isErr()) {
             return err(batchUpdateResult.error);
           }
+          reciprocalEffects = batchUpdateResult.value.reciprocalEffects;
           createdFieldsInCreationOrder = batchUpdateResult.value.createdFieldsInCreationOrder;
           createdFieldsInInputOrder = batchUpdateResult.value.createdFieldsInInputOrder;
           createdPlannedFieldsInInputOrder =
@@ -244,7 +258,11 @@ export class CreateFieldsHandler implements ICommandHandler<
                 sourceTable,
                 foreignTables,
                 domainContext,
-                sideEffects: plannedSideEffects.value,
+                // The normal collector skips a reciprocal already present in the updated table.
+                // It still needs the same side-effect guards as one created after persistence.
+                sideEffects: reciprocalEffects.length
+                  ? [...reciprocalEffects, ...plannedSideEffects.value]
+                  : plannedSideEffects.value,
               });
               if (executionResult.isErr()) return err(executionResult.error);
               sideEffectPluginExecution = executionResult.value;
@@ -283,6 +301,16 @@ export class CreateFieldsHandler implements ICommandHandler<
                     newFieldColumnMeta: command.columnMeta ? {} : undefined,
                   });
 
+                if (command.selfLinkRestores && handler.shouldCaptureUndoRedo(context)) {
+                  // Only definitions exist at this point. Capture them before commit so an error
+                  // cannot strand the restored fields, without scanning unfilled record columns.
+                  restoreSnapshots = yield* await handler.fieldUndoRedoSnapshotService.captureMany(
+                    transactionContext,
+                    updatedTable,
+                    createdFieldsInCreationOrder.map((field) => field.id()),
+                    { includeRecords: false, tablesBeforeDeletionById: sideEffectResult.tableState }
+                  );
+                }
                 return ok(sideEffectResult.events);
               }),
           },
@@ -299,11 +327,13 @@ export class CreateFieldsHandler implements ICommandHandler<
 
       let undoEntry: UndoRedoStackEntryInput | undefined;
       if (handler.shouldCaptureUndoRedo(context)) {
-        const snapshots = yield* await handler.fieldUndoRedoSnapshotService.captureMany(
-          context,
-          updateResult.table,
-          createdFieldsInCreationOrder.map((field) => field.id())
-        );
+        const snapshots =
+          restoreSnapshots ??
+          (yield* await handler.fieldUndoRedoSnapshotService.captureMany(
+            context,
+            updateResult.table,
+            createdFieldsInCreationOrder.map((field) => field.id())
+          ));
 
         const undoCommands = [...createdFieldsInCreationOrder].reverse().map((field) =>
           createUndoRedoCommand('DeleteField', {
@@ -363,15 +393,24 @@ export class CreateFieldsHandler implements ICommandHandler<
     const columnMetaSpecResult = this.buildColumnMetaSpec(table, command);
     if (columnMetaSpecResult.isErr()) return err(columnMetaSpecResult.error);
 
+    const additions: Field[] = [];
+    const reciprocalEffects: FieldOperationSideEffect[] = [];
+    for (const { field, reciprocal } of plannedFieldsResult.value) {
+      additions.push(field);
+      if (reciprocal) {
+        additions.push(reciprocal);
+        reciprocalEffects.push({
+          foreignTable: table,
+          mutateSpec: TableAddFieldSpec.create(reciprocal, { domainContext }),
+        });
+      }
+    }
     let restoreColumnMetaError: DomainError | undefined;
     const updateResult = table.update((mutator) => {
-      mutator.addFields(
-        plannedFieldsResult.value.map((plannedField) => plannedField.field),
-        { foreignTables, domainContext }
-      );
+      mutator.addFields(additions, { foreignTables, domainContext });
       if (columnMetaSpecResult.value) {
         mutator.applySpecs([columnMetaSpecResult.value]);
-      } else if (command.restoreColumnMeta) {
+      } else if (command.restoreColumnMeta || command.selfLinkRestores) {
         const restoreSpecResult = this.buildRestoreColumnMetaSpec(mutator.currentTable(), command);
         if (restoreSpecResult.isErr()) {
           restoreColumnMetaError = restoreSpecResult.error;
@@ -391,6 +430,7 @@ export class CreateFieldsHandler implements ICommandHandler<
     return this.resolveCreatedFields(updateResult.value.table, plannedFieldsResult.value).map(
       ({ creationOrder, inputOrder, plannedInputOrder }) => ({
         updateResult: updateResult.value,
+        reciprocalEffects,
         createdFieldsInCreationOrder: creationOrder,
         createdFieldsInInputOrder: inputOrder,
         createdPlannedFieldsInInputOrder: plannedInputOrder,
@@ -402,8 +442,8 @@ export class CreateFieldsHandler implements ICommandHandler<
     table: Table,
     command: CreateFieldsCommand
   ): Result<TableUpdateViewColumnMetaSpec | undefined, DomainError> {
-    const restoreColumnMeta = command.restoreColumnMeta;
-    if (!restoreColumnMeta) return ok(undefined);
+    const explicit = Object.entries(command.restoreColumnMeta ?? {});
+    const reciprocal = Object.entries(command.selfLinkRestores ?? {});
 
     return safeTry(function* () {
       const updates: TableViewColumnMetaUpdate[] = [];
@@ -412,7 +452,7 @@ export class CreateFieldsHandler implements ICommandHandler<
         const raw = (yield* view.columnMeta()).toDto();
         const updatedFieldIds: FieldId[] = [];
 
-        for (const [fieldIdKey, views] of Object.entries(restoreColumnMeta)) {
+        for (const [fieldIdKey, views] of explicit) {
           const savedEntry = views[viewIdKey];
           if (!savedEntry) {
             continue;
@@ -424,6 +464,13 @@ export class CreateFieldsHandler implements ICommandHandler<
               ? { ...savedEntry, order: defaultOrder }
               : { ...savedEntry };
           updatedFieldIds.push(fieldId);
+        }
+
+        for (const [id, restore] of reciprocal) {
+          const saved = restore.views.find((entry) => entry.viewId === viewIdKey);
+          if (!saved) continue;
+          restoreSymmetricColumn(table, raw, id, saved);
+          updatedFieldIds.push(yield* FieldId.create(id));
         }
 
         if (updatedFieldIds.length === 0) {
@@ -526,11 +573,33 @@ export class CreateFieldsHandler implements ICommandHandler<
         }
 
         currentTable = attemptResult.value.table;
-        planned.push({
-          inputIndex: current.inputIndex,
-          field: attemptResult.value.field,
-          resolvedInput: attemptResult.value.resolvedInput,
-        });
+        const { field, resolvedInput } = attemptResult.value;
+        const item: PlannedField = { inputIndex: current.inputIndex, field, resolvedInput };
+        if (
+          command.selfLinkRestores &&
+          field instanceof LinkField &&
+          field.foreignTableId().equals(table.id())
+        ) {
+          const id = field.symmetricFieldId()?.toString();
+          const saved = id && command.selfLinkRestores[id];
+          if (saved) {
+            const other = field.buildSymmetricField({
+              hostTable: currentTable,
+              foreignTable: ForeignTable.from(currentTable),
+              name: saved.name,
+            });
+            if (other.isErr()) return err(other.error);
+            const named = this.applyDbFieldName(other.value, saved.dbFieldName);
+            if (named.isErr()) return err(named.error);
+            const described = other.value.setDescription(saved.description ?? null);
+            if (described.isErr()) return err(described.error);
+            const appended = fieldAppender.append(other.value);
+            if (appended.isErr()) return err(appended.error);
+            currentTable = appended.value;
+            item.reciprocal = other.value;
+          }
+        }
+        planned.push(item);
         remaining.splice(index, 1);
         progressed = true;
       }

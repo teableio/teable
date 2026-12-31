@@ -19,6 +19,15 @@ export const fieldTrashValuesMissing = (): DomainError =>
     localization: { i18nKey: 'httpErrors.undoRedo.fieldTrashValuesMissing' },
   });
 
+async function* pagesOf<T>(
+  rows: ReadonlyArray<T>,
+  pageSize: number
+): AsyncGenerator<Result<ReadonlyArray<T>, DomainError>> {
+  for (let offset = 0; offset < rows.length; offset += pageSize) {
+    yield ok(rows.slice(offset, offset + pageSize));
+  }
+}
+
 export interface FieldTrashRecordSnapshot {
   readonly id: string;
   readonly fields?: Readonly<Record<string, unknown>> | null;
@@ -42,8 +51,33 @@ export interface FieldTrashSnapshot extends FieldTrashIdentity {
     { type: string; filledRecordIds: ReadonlySet<string> }
   >;
   readonly fields: ReadonlyArray<unknown>;
+  /** None where {@link copyRecords} has them. */
   readonly records: ReadonlyArray<FieldTrashRecordSnapshot>;
+  /**
+   * Set where the entry has its records apart from the row, which can be more than fit in memory.
+   * Copies them to a file: what happens to the entry later does not matter to who reads them.
+   * It was whole while they were copied if {@link IFieldTrashRepository.getFieldTrashSnapshotText}
+   * still gives the same text after that.
+   */
+  readonly copyRecords?: (pageSize: number) => Promise<Result<FieldTrashRecordPages, DomainError>>;
 }
+
+/** The records of an entry, for one who never has more than a page of them in memory. */
+export interface FieldTrashRecordPages {
+  /** From the first one each time it is called. */
+  pages(): AsyncIterable<Result<ReadonlyArray<FieldTrashRecordSnapshot>, DomainError>>;
+  /** Nothing can be read after that. */
+  dispose(): Promise<void>;
+}
+
+/** Those that are in memory already. */
+export const loadedFieldTrashRecords = (
+  records: ReadonlyArray<FieldTrashRecordSnapshot>,
+  pageSize: number
+): FieldTrashRecordPages => ({
+  pages: () => pagesOf(records, pageSize),
+  dispose: async () => undefined,
+});
 
 /**
  * How far an undo got with a field: its values are back, which leaves its constraints, or all of
@@ -104,11 +138,7 @@ export const loadedFieldTrashValues = (
   laterTrashIds: ReadonlyArray<string> = []
 ): FieldTrashRecordValues => ({
   hasValues: records.length > 0,
-  pages: async function* () {
-    for (let offset = 0; offset < records.length; offset += FIELD_TRASH_VALUES_PAGE_SIZE) {
-      yield ok(records.slice(offset, offset + FIELD_TRASH_VALUES_PAGE_SIZE));
-    }
-  },
+  pages: () => pagesOf(records, FIELD_TRASH_VALUES_PAGE_SIZE),
   laterTrashIds,
 });
 

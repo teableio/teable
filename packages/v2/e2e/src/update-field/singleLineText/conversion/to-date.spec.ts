@@ -231,6 +231,47 @@ describe('update-field: singleLineText → date conversion', () => {
     await ctx.deleteRecords(tableId, [r1.id, r2.id]);
   });
 
+  test('keeps mixed date text at midnight in the target field time zone', async () => {
+    const fieldId = createFieldId();
+    await ctx.createField({
+      baseId: ctx.baseId,
+      tableId,
+      field: { type: 'singleLineText', id: fieldId, name: 'When' },
+    });
+    const values = [
+      '03/20/2026',
+      'Dec 1, 2026',
+      '2026-12-05',
+      '20 Dec 2026',
+      '03/04/2026',
+      '02/30/2026',
+    ];
+    const ids: string[] = [];
+    for (const value of values) {
+      const record = await ctx.createRecord(tableId, { [fieldId]: value });
+      ids.push(record.id);
+    }
+    await ctx.updateField({
+      tableId,
+      fieldId,
+      field: {
+        type: 'date',
+        options: { formatting: { date: 'YYYY-MM-DD', time: 'None', timeZone: 'Asia/Shanghai' } },
+      },
+    });
+    const records = await ctx.listRecords(tableId);
+    expect(ids.map((id) => records.find((r) => r.id === id)?.fields[fieldId])).toEqual([
+      '2026-03-19T16:00:00.000Z',
+      '2026-11-30T16:00:00.000Z',
+      '2026-12-04T16:00:00.000Z',
+      '2026-12-19T16:00:00.000Z',
+      '2026-03-03T16:00:00.000Z',
+      null,
+    ]);
+    await ctx.deleteField({ tableId, fieldId });
+    await ctx.deleteRecords(tableId, ids);
+  });
+
   test('should handle mixed valid and invalid dates', async () => {
     // Setup: Create singleLineText with mixed values
     const fieldId = createFieldId();

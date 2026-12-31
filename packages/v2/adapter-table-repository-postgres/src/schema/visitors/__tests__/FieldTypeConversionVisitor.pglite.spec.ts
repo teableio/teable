@@ -4,7 +4,7 @@
  * These tests validate that the generated SQL statements actually work
  * against a real PostgreSQL-compatible database using PGlite.
  */
-import type { Field } from '@teable/v2-core';
+import { DateTimeFormatting, type Field } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import type { Kysely, KyselyPlugin } from 'kysely';
 import { PostgresQueryCompiler, sql } from 'kysely';
@@ -14,6 +14,7 @@ import { executeTableSchemaStatements } from '../../../shared/db';
 import { FieldTypeConversionVisitorFactory } from '../FieldTypeConversionVisitor';
 import { createPGliteDb } from './helpers/createPGliteDb';
 import {
+  createDtField,
   createMultiSelField,
   createNumField,
   createTextField,
@@ -406,25 +407,86 @@ describe('FieldTypeConversionVisitor (PGlite)', () => {
   });
 
   describe('Text to Date', () => {
-    it.todo(
-      'should convert ISO date strings to timestamptz'
-      // Setup: Insert '2025-01-15', '2025-01-15T10:30:00Z'
-      // Execute: Run conversion SQL
-      // Verify: Column is timestamptz, values are parsed correctly
-    );
-
-    it.todo(
-      'should set invalid date strings to NULL'
-      // Setup: Insert 'not a date', '2025-13-45', 'yesterday'
-      // Execute: Run conversion SQL
-      // Verify: Values are NULL
-    );
-
-    it.todo(
-      'should handle various date formats'
-      // Setup: Insert '2025-01-15', '2025-01-15T10:30:00.000Z', '2025-01-15 10:30:00+00'
-      // Execute: Run conversion SQL
-      // Verify: All parsed as dates
+    it.each([
+      ['YYYY-MM-DD', 'HH:mm'],
+      ['D/M/YYYY', 'None'],
+      ['D/M/YYYY', 'HH:mm'],
+      ['D/M/YYYY', 'hh:mm A'],
+      ['DD/MM/YYYY', 'None'],
+    ] as const)(
+      'preserves mixed dates in the field zone with %s precedence and %s display',
+      async (date, time) => {
+        const { db } = await createPGliteDb();
+        try {
+          await sql`SET DateStyle TO 'ISO, DMY'`.execute(db);
+          await sql`CREATE TABLE records (__id serial PRIMARY KEY, user_text text)`.execute(db);
+          await sql`INSERT INTO records (user_text) VALUES
+          ('03/04/2026'), ('Dec 1, 2026'), ('2026-12-05'), ('20 Dec 2026'),
+          ('02/30/2026'), ('31 Feb 2026'), ('yesterday'), (NULL),
+          ('2026-12-05T01:30:00Z'), ('03/20/2026'),
+          ('03/04/2026 14:30'), ('03/04/2026 14:30:00'), ('03/04/2026 14:30:45'),
+          ('03/04/2026 2:30 PM'), ('03/20/2026 2:30 PM'), ('03/04/2026 23:59:60'),
+          ('3/4/2026'), ('03/04/2026 12:00 AM'), ('03/04/2026 12:00 PM'),
+          ('2026-04-03 24:00'), ('2026-04-03T24:00:00Z'), ('2026-04-03T24:00:00+08:00'),
+          ('2026-04-04 00:00'), ('03/04/2026 24:00'), ('2026-04-03T24:00:00.000Z'),
+          ('2026-04-03 24:01'), ('2026-04-03T24:00:01Z'), ('2026-04-03T24:00:00.001Z'),
+          ('2026-04-03 23:59:60')`.execute(db);
+          const formatting = DateTimeFormatting.create({
+            date,
+            time,
+            timeZone: 'Asia/Shanghai',
+          })._unsafeUnwrap();
+          await db
+            .transaction()
+            .execute((tx) =>
+              executeConversion(
+                tx,
+                tx,
+                createTextField('srcText', 'Source', DB_FIELD_NAME)._unsafeUnwrap(),
+                createDtField('tgtDate', 'When', DB_FIELD_NAME, formatting)._unsafeUnwrap()
+              )
+            );
+          const { rows } = await sql<{ user_text: Date | null }>`
+          SELECT user_text FROM records ORDER BY __id
+        `.execute(db);
+          const dayFirst = date !== 'YYYY-MM-DD';
+          const midnight = dayFirst ? '2026-04-02T16:00:00.000Z' : '2026-03-03T16:00:00.000Z';
+          const day = dayFirst ? '2026-04-03' : '2026-03-04';
+          expect(rows.map((row) => row.user_text?.toISOString() ?? null)).toEqual([
+            midnight,
+            '2026-11-30T16:00:00.000Z',
+            '2026-12-04T16:00:00.000Z',
+            '2026-12-19T16:00:00.000Z',
+            null,
+            null,
+            null,
+            null,
+            '2026-12-05T01:30:00.000Z',
+            dayFirst ? null : '2026-03-19T16:00:00.000Z',
+            `${day}T06:30:00.000Z`,
+            `${day}T06:30:00.000Z`,
+            `${day}T06:30:45.000Z`,
+            `${day}T06:30:00.000Z`,
+            dayFirst ? null : '2026-03-20T06:30:00.000Z',
+            null,
+            date === 'DD/MM/YYYY' ? null : midnight,
+            midnight,
+            `${day}T04:00:00.000Z`,
+            '2026-04-03T16:00:00.000Z',
+            '2026-04-04T00:00:00.000Z',
+            '2026-04-03T16:00:00.000Z',
+            '2026-04-03T16:00:00.000Z',
+            `${day}T16:00:00.000Z`,
+            '2026-04-04T00:00:00.000Z',
+            null,
+            null,
+            null,
+            null,
+          ]);
+        } finally {
+          await db.destroy();
+        }
+      }
     );
   });
 

@@ -40,6 +40,7 @@ export * from './meta';
 
 export * from './projection';
 export { NodeImportEventSpoolFactory } from './events/NodeImportEventSpool';
+export { NodeFileSpool } from './shared/NodeFileSpool';
 
 // Utils (PG capability detection)
 export * from './utils';

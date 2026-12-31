@@ -103,6 +103,20 @@ const restoredColumnOrder = (
   return position;
 };
 
+export const restoreSymmetricColumn = (
+  table: Table,
+  raw: ViewColumnMetaValue,
+  id: string,
+  saved: SymmetricFieldRestore['views'][number]
+): void => {
+  // A batch may already have appended the column. It cannot be its own neighbour.
+  delete raw[id];
+  if (saved.columnMeta) {
+    const order = restoredColumnOrder(table, raw, saved);
+    raw[id] = { ...saved.columnMeta, order };
+  }
+};
+
 export type FieldCreationSideEffectContext = {
   table: Table;
   foreignTables: ReadonlyArray<Table>;
@@ -300,12 +314,7 @@ export class FieldCreationSideEffectVisitor implements IFieldVisitor<FieldCreati
           const saved = savedViews.get(view.id().toString());
           if (!saved) continue;
           const raw = (yield* view.columnMeta()).toDto();
-          if (saved.columnMeta) {
-            const order = restoredColumnOrder(foreignTable, raw, saved);
-            raw[restore.id] = { ...saved.columnMeta, order };
-          } else {
-            delete raw[restore.id];
-          }
+          restoreSymmetricColumn(foreignTable, raw, restore.id, saved);
           const columnMeta = yield* ViewColumnMeta.create(raw);
           updates.push({ viewId: view.id(), fieldId: symmetricField.id(), columnMeta });
         }
