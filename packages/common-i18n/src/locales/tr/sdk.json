@@ -1645,7 +1645,8 @@
       "invalid": "Lisans geçersiz",
       "instanceIdMismatch": "Gelen örnek ID'si mevcut örneğin örnek ID'si ile eşleşmiyor",
       "expired": "Lisansın süresi doldu",
-      "userLimitExceeded": "Mevcut örnekteki kullanıcı sayısı lisansın koltuk sınırını aşıyor. Lütfen bazı kullanıcıları devre dışı bırakın veya lisansı yükseltin"
+      "userLimitExceeded": "Mevcut örnekteki kullanıcı sayısı lisansın koltuk sınırını aşıyor. Lütfen bazı kullanıcıları devre dışı bırakın veya lisansı yükseltin",
+      "boughtWithAnotherAccount": "Bu örneğin başka bir hesapla satın alınmış bir lisansı zaten var. Yönetmek için o hesapla giriş yapın veya Teable desteğiyle iletişime geçin."
     },
     "domainVerification": {
       "notFound": "Domain doğrulama kodu bulunamadı",

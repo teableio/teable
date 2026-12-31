@@ -1645,7 +1645,8 @@
       "invalid": "Die Lizenz ist ungültig",
       "instanceIdMismatch": "Die eingehende Instanz-ID stimmt nicht mit der Instanz-ID der aktuellen Instanz überein",
       "expired": "Die Lizenz ist abgelaufen",
-      "userLimitExceeded": "Die Anzahl der Benutzer in der aktuellen Instanz überschreitet das Platzlimit der Lizenz. Bitte deaktivieren Sie einige Benutzer oder aktualisieren Sie die Lizenz"
+      "userLimitExceeded": "Die Anzahl der Benutzer in der aktuellen Instanz überschreitet das Platzlimit der Lizenz. Bitte deaktivieren Sie einige Benutzer oder aktualisieren Sie die Lizenz",
+      "boughtWithAnotherAccount": "Für diese Instanz gibt es bereits eine Lizenz, die mit einem anderen Konto gekauft wurde. Melden Sie sich mit diesem Konto an, um sie zu verwalten, oder wenden Sie sich an den Teable-Support."
     },
     "domainVerification": {
       "notFound": "Kein Domain-Verifizierungscode gefunden",

@@ -1649,7 +1649,8 @@
       "invalid": "La licenza non è valida",
       "instanceIdMismatch": "L'ID istanza in entrata non corrisponde all'ID istanza dell'istanza attuale",
       "expired": "La licenza è scaduta",
-      "userLimitExceeded": "Il numero di utenti nell'istanza attuale supera il limite di posti della licenza. Si prega di disattivare alcuni utenti o aggiornare la licenza"
+      "userLimitExceeded": "Il numero di utenti nell'istanza attuale supera il limite di posti della licenza. Si prega di disattivare alcuni utenti o aggiornare la licenza",
+      "boughtWithAnotherAccount": "Questa istanza ha già una licenza acquistata con un altro account. Accedere con quell'account per gestirla oppure contattare il supporto Teable."
     },
     "domainVerification": {
       "notFound": "Nessun codice di verifica del dominio trovato",

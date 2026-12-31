@@ -1645,7 +1645,8 @@
       "invalid": "许可证无效",
       "instanceIdMismatch": "传入的实例ID与当前实例ID不匹配",
       "expired": "许可证已过期",
-      "userLimitExceeded": "当前实例的用户数量已超过许可证的席位限制。请停用一些用户或升级许可证"
+      "userLimitExceeded": "当前实例的用户数量已超过许可证的席位限制。请停用一些用户或升级许可证",
+      "boughtWithAnotherAccount": "该实例已有许可证，是用其他账号购买的。请登录购买时使用的账号进行管理，或联系官方支持。"
     },
     "domainVerification": {
       "notFound": "未找到域名验证码",
