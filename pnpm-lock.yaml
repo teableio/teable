@@ -42,11 +42,11 @@ overrides:
   undici@8: ^8.12.3
   fast-uri@3: ^3.1.9
   fast-uri@4: ^4.2.3
-  glob@10: ^14.0.6
-  glob@13: ^14.0.6
+  glob@10: ^15.0.20
+  glob@13: ^15.0.20
   cross-spawn@7: ^7.1.0
-  ws@7: ^7.5.14
-  ws@8: ^8.23.1
+  ws@7: ^7.5.16
+  ws@8: ^8.23.4
   semver@6: ^6.3.2
   semver@7: ^7.8.6
   vite@8: ^8.3.8
@@ -267,10 +267,10 @@ importers:
         version: 1.43.0
       '@orpc/nest':
         specifier: 1.15.7
-        version: 1.15.7(@nestjs/common@12.0.3(class-transformer@0.5.1)(class-validator@0.14.1)(reflect-metadata@0.2.1)(rxjs@7.8.1)(supports-color@10.2.2))(@nestjs/core@12.0.3)(@opentelemetry/api@1.9.1)(crossws@0.4.4)(express@5.2.1(supports-color@10.2.2))(fastify@5.12.7)(rxjs@7.8.1)(ws@8.23.1)
+        version: 1.15.7(@nestjs/common@12.0.3(class-transformer@0.5.1)(class-validator@0.14.1)(reflect-metadata@0.2.1)(rxjs@7.8.1)(supports-color@10.2.2))(@nestjs/core@12.0.3)(@opentelemetry/api@1.9.1)(crossws@0.4.4)(express@5.2.1(supports-color@10.2.2))(fastify@5.12.7)(rxjs@7.8.1)(ws@8.23.4)
       '@orpc/server':
         specifier: 1.15.7
-        version: 1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.1)
+        version: 1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.4)
       '@prisma/client':
         specifier: 7.10.1
         version: 7.10.1(patch_hash=ea4f59d964559355847e31cafa1f329f945c5f5d9cd8e4f5fb25caf689694e65)(prisma@7.10.1(@types/node@24.19.2)(@types/react-dom@19.2.7(@types/react@19.2.18))(@types/react@19.2.18)(magicast@0.5.5)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)(typescript@6.0.3))(typescript@6.0.3)
@@ -614,8 +614,8 @@ importers:
         specifier: 0.12.5
         version: 0.12.5(patch_hash=ab304933afaf08ae64ce42dc432d0adfc13cc94d0964980787469fd3fc92d982)
       ws:
-        specifier: ^8.23.1
-        version: 8.23.1
+        specifier: ^8.23.4
+        version: 8.23.4
       xlsx:
         specifier: https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz
         version: https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz
@@ -777,8 +777,8 @@ importers:
         specifier: 4.7.3
         version: 4.7.3
       glob:
-        specifier: 14.0.6
-        version: 14.0.6
+        specifier: 15.0.20
+        version: 15.0.20
       istanbul-merge:
         specifier: 2.0.0
         version: 2.0.0
@@ -2718,8 +2718,8 @@ importers:
         specifier: 4.1.12
         version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(happy-dom@21.0.4)(jsdom@27.4.0(supports-color@10.2.2))(vite@8.4.4(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.4.1)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.0))
       ws:
-        specifier: ^8.23.1
-        version: 8.23.1
+        specifier: ^8.23.4
+        version: 8.23.4
 
   packages/v2/adapter-repository-postgres:
     dependencies:
@@ -3795,7 +3795,7 @@ importers:
         version: 1.15.7(@opentelemetry/api@1.9.1)
       '@orpc/server':
         specifier: 1.15.7
-        version: 1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.1)
+        version: 1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.4)
       '@teable/v2-command-explain':
         specifier: workspace:*
         version: link:../command-explain
@@ -3868,13 +3868,13 @@ importers:
         version: 1.15.7(@opentelemetry/api@1.9.1)
       '@orpc/openapi':
         specifier: 1.15.7
-        version: 1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.1)
+        version: 1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.4)
       '@orpc/server':
         specifier: 1.15.7
-        version: 1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.1)
+        version: 1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.4)
       '@orpc/zod':
         specifier: 1.15.7
-        version: 1.15.7(@opentelemetry/api@1.9.1)(@orpc/contract@1.15.7(@opentelemetry/api@1.9.1))(@orpc/server@1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.1))(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.1)(zod@4.6.7)
+        version: 1.15.7(@opentelemetry/api@1.9.1)(@orpc/contract@1.15.7(@opentelemetry/api@1.9.1))(@orpc/server@1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.4))(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.4)(zod@4.6.7)
       '@teable/v2-contract-http':
         specifier: workspace:*
         version: link:../contract-http
@@ -4380,7 +4380,7 @@ importers:
     dependencies:
       '@orpc/server':
         specifier: 1.15.7
-        version: 1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.1)
+        version: 1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.4)
       '@teable/core':
         specifier: workspace:^
         version: link:../../core
@@ -4430,8 +4430,8 @@ importers:
         specifier: 5.2.2
         version: 5.2.2
       ws:
-        specifier: ^8.23.1
-        version: 8.23.1
+        specifier: ^8.23.4
+        version: 8.23.4
     devDependencies:
       '@teable/eslint-config-bases':
         specifier: workspace:^
@@ -8891,7 +8891,7 @@ packages:
     resolution: {integrity: sha512-/WPThyU4CeHuNDyCSkTWM1r9LEjewBjWUpawEft1V0RWkdOPwZSBbMvj9d3IZc0xvg0wcx9RJJ3A6lG4v2fJ3w==}
     peerDependencies:
       crossws: '>=0.3.4'
-      ws: ^8.23.1
+      ws: ^8.23.4
     peerDependenciesMeta:
       crossws:
         optional: true
@@ -10396,8 +10396,8 @@ packages:
   '@redocly/config@0.22.0':
     resolution: {integrity: sha512-gAy93Ddo01Z3bHuVdPWfCwzgfaYgMdaZPcfL7JZ7hWJoK9V0lXDbigTWkhiPFAaLWzbOJ+kbUQG1+XwIm0KRGQ==}
 
-  '@redocly/openapi-core@1.34.21':
-    resolution: {integrity: sha512-yXMiBFYJbP5JOaxPzx2tJhK+v8h2Wu2uhad1Ro6GzVT8E3F4GcQ7sbLPJ9w4zvGjfxroD0bIh5B0pDtnLV/qUA==}
+  '@redocly/openapi-core@1.34.25':
+    resolution: {integrity: sha512-f4X045YvM+H2q7C3yyeyNSxBXtAipqA0PVDztV5/TgBTIrvi2HwHxZB4XK19Yuc+q6Vpkx47ejFNODGmSd631g==}
     engines: {node: '>=18.17.0', npm: '>=9.5.0'}
 
   '@rolldown/binding-android-arm-eabi@1.2.14':
@@ -14828,9 +14828,9 @@ packages:
   glob-to-regexp@0.3.0:
     resolution: {integrity: sha512-Iozmtbqv0noj0uDDqoL0zNq0VBEfK2YFoMAZoxJe4cwphvLR+JskfF30QhXHOR4m3KrE6NLRYw+U9MRXvifyig==}
 
-  glob@14.0.6:
-    resolution: {integrity: sha512-OwXjVP2svY5EyLY75Vek96C8qK43gqrt4xsZ+qSILdnaEiJPXkd62mcfUSNx/TQErQRdu5uM5kF67sfONragKw==}
-    engines: {node: 18 || 20 || >=22}
+  glob@15.0.20:
+    resolution: {integrity: sha512-zbhDoU5polLwHCs+HMtGxj9JmcOtIu/hZu1nJ2l5HPpG/63m5/RN+hxbbrkQ482YYTgcOLiU0XL8tTuHACVrzQ==}
+    engines: {node: 20 || >=22}
 
   glob@7.2.3:
     resolution: {integrity: sha512-nFR0zLpU2YCaRxwoCJvL6UvCH2JFyFVIvwTLsIf21AuHlMskA1hhTdk+LlYJtOlYt9v6dvszD2BGRqBL+iQK9Q==}
@@ -15575,12 +15575,12 @@ packages:
   js-tokens@4.0.0:
     resolution: {integrity: sha512-RdJUflcE3cUzKiMqQgsCu06FPu9UdIJO0beYbPhHN4k6apgJtifcoCtT9bcxOpYBtpD2kCM6Sbzg4CausW/PKQ==}
 
-  js-yaml@3.15.2:
-    resolution: {integrity: sha512-6EuL879VkRA+1Cz578mKMiKvjPNEuk6+r1JaFzoSWejZmtf7xWbIyw1e3KkxlkzTIt9Taw6JBhEppG7utc1P+w==}
+  js-yaml@3.15.3:
+    resolution: {integrity: sha512-QsPdBRWuIiRWy9ig+QjZEKaDTc89F1q8fvfiT2ZKPEm0iZbIxsL3zeivFQY0qyGNIartbFz2UEm8RGgMU5mVBQ==}
     hasBin: true
 
-  js-yaml@4.3.2:
-    resolution: {integrity: sha512-SFNOvSJ+Dgf/9An904Yx+CgSlIPCkIpao4qo51lpee25TIRejdH3rhR4EZMGoNx3/TP3O+wzWuiTFl4sqbltzA==}
+  js-yaml@4.3.3:
+    resolution: {integrity: sha512-Ba8qCsNXxvfnGJyExbqwstn5IFwq8XC2HkzWmJasttDy0B+wDPhZ6CfwcSpSUcgjChic8VBPQG0yumFhofT0rQ==}
     hasBin: true
 
   js-yaml@5.4.1:
@@ -16406,10 +16406,6 @@ packages:
     resolution: {integrity: sha512-xPrLjWkTT5E7H7VnzOjF//xBp9I40jYB4aWhb2xTFopXXfw+Wo82DDWngdUju7Doy3Wk7R8C4LAgwhLHHnf0wA==}
     engines: {node: ^16 || ^18 || >=20}
 
-  minipass@7.1.3:
-    resolution: {integrity: sha512-tEBHqDnIoM/1rXME1zgka9g6Q2lcoCkxHLuc7ODJ5BxbP5d4c2Z5cGgtXAku59200Cx7diuHTOYfSBD8n6mm8A==}
-    engines: {node: '>=16 || 14 >=14.17'}
-
   mkdirp-classic@0.5.3:
     resolution: {integrity: sha512-gKLcREMhtuZRwRAfqP3RFW+TK4JqApVBtOIftVgjuABpAtpxhPGaDcfvbhNvD0B8iD1oUr/txX35NjcaY6Ns/A==}
 
@@ -17049,9 +17045,9 @@ packages:
   path-parse@1.0.7:
     resolution: {integrity: sha512-LDJzPVEEEPR+y48z93A0Ed0yXb8pAByGWo/k5YYdYgpY2/2EsOsksJrq7lOHxryrVOn1ejG6oAp8ahvOIQD8sw==}
 
-  path-scurry@3.0.0:
-    resolution: {integrity: sha512-1pTbQqH1wIwMi/eleQ5leFTTCkzFsPcgXNjwOA8YGGW/W4/kHT3dssE7Z6NH+zuqNLOzOB0uaD61yl7cAcVhgg==}
-    engines: {node: 18 || 20 || >=22}
+  path-scurry@4.1.8:
+    resolution: {integrity: sha512-Mv6fY5Eyc8PaF4BzBYbAWaTzpcF8nEzFF9O6hRVuiPI7TdJg5HYVtqgkilP8HbGAHpfHzI5jtlaB8GDKFMAr3Q==}
+    engines: {node: 20 || >=22}
 
   path-to-regexp@0.1.13:
     resolution: {integrity: sha512-A/AGNMFN3c8bOlvV9RreMdrv7jsmF9XIfDeCd87+I8RNg6s78BhJxMu69NEMHBSJFxKidViTEdruRwEk/WIKqA==}
@@ -20115,8 +20111,8 @@ packages:
   write-file-atomic@3.0.3:
     resolution: {integrity: sha512-AvHcyZ5JnSfq3ioSyjrBkH9yW4m7Ayk8/9My/DD9onKeu/94fwrMocemO2QAJFAlnnDN+ZDS+ZjAR5ua1/PV/Q==}
 
-  ws@7.5.14:
-    resolution: {integrity: sha512-u9Oi2nQ8SZnTUAf6spLLKF5TyqoG3Nbbrd4ai6Sjo4P24bycDewhQqtNMIg4bFpnpH/TD4qk4IuAVhT0HIIqug==}
+  ws@7.5.16:
+    resolution: {integrity: sha512-8CbXTtQSYrAg8TnuSFQ6ZDRN/hNd5hgzFIaB5M+qintUkMQdDJZ0tfKFUP7J4ZMpv4QKhSohzr+DJvxOJx75PQ==}
     engines: {node: '>=8.3.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -20127,8 +20123,8 @@ packages:
       utf-8-validate:
         optional: true
 
-  ws@8.23.1:
-    resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
+  ws@8.23.4:
+    resolution: {integrity: sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -22363,7 +22359,7 @@ snapshots:
       '@parcel/watcher': 2.5.6
       effect: 3.22.3
       multipasta: 0.2.8
-      ws: 8.23.1
+      ws: 8.23.4
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -22378,7 +22374,7 @@ snapshots:
       effect: 3.22.3
       mime: 3.0.0
       undici: 7.30.1
-      ws: 8.23.1
+      ws: 8.23.4
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -22660,7 +22656,7 @@ snapshots:
       globals: 14.0.0
       ignore: 5.3.2
       import-fresh: 3.3.0
-      js-yaml: 4.3.2
+      js-yaml: 4.3.3
       minimatch: 3.1.5
       strip-json-comments: 3.1.1
     transitivePeerDependencies:
@@ -23133,7 +23129,7 @@ snapshots:
       camelcase: 5.3.1
       find-up: 4.1.0
       get-package-type: 0.1.0
-      js-yaml: 3.15.2
+      js-yaml: 3.15.3
       resolve-from: 5.0.0
 
   '@istanbuljs/schema@0.1.3': {}
@@ -23731,7 +23727,7 @@ snapshots:
       '@css-inline/css-inline': 0.22.0
       '@nestjs/common': 12.0.3(class-transformer@0.5.1)(class-validator@0.14.1)(reflect-metadata@0.2.1)(rxjs@7.8.1)(supports-color@10.2.2)
       '@nestjs/core': 12.0.3(@nestjs/common@12.0.3(class-transformer@0.5.1)(class-validator@0.14.1)(reflect-metadata@0.2.1)(rxjs@7.8.1)(supports-color@10.2.2))(@nestjs/platform-express@12.0.3)(@nestjs/websockets@12.0.3)(reflect-metadata@0.2.1)(rxjs@7.8.1)
-      glob: 14.0.6
+      glob: 15.0.20
       nodemailer: 10.1.4
       tslib: 2.8.1
     optionalDependencies:
@@ -23873,7 +23869,7 @@ snapshots:
       '@nestjs/websockets': 12.0.3(@nestjs/common@12.0.3(class-transformer@0.5.1)(class-validator@0.14.1)(reflect-metadata@0.2.1)(rxjs@7.8.1)(supports-color@10.2.2))(@nestjs/core@12.0.3)(reflect-metadata@0.2.1)(rxjs@7.8.1)
       rxjs: 7.8.1
       tslib: 2.8.1
-      ws: 8.23.1
+      ws: 8.23.4
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -24351,12 +24347,12 @@ snapshots:
 
   '@orpc/interop@1.15.7': {}
 
-  '@orpc/json-schema@1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.1)':
+  '@orpc/json-schema@1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.4)':
     dependencies:
       '@orpc/contract': 1.15.7(@opentelemetry/api@1.9.1)
       '@orpc/interop': 1.15.7
-      '@orpc/openapi': 1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.1)
-      '@orpc/server': 1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.1)
+      '@orpc/openapi': 1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.4)
+      '@orpc/server': 1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.4)
       '@orpc/shared': 1.15.7(@opentelemetry/api@1.9.1)
       json-schema-typed: 8.0.2
     transitivePeerDependencies:
@@ -24365,15 +24361,15 @@ snapshots:
       - fastify
       - ws
 
-  '@orpc/nest@1.15.7(@nestjs/common@12.0.3(class-transformer@0.5.1)(class-validator@0.14.1)(reflect-metadata@0.2.1)(rxjs@7.8.1)(supports-color@10.2.2))(@nestjs/core@12.0.3)(@opentelemetry/api@1.9.1)(crossws@0.4.4)(express@5.2.1(supports-color@10.2.2))(fastify@5.12.7)(rxjs@7.8.1)(ws@8.23.1)':
+  '@orpc/nest@1.15.7(@nestjs/common@12.0.3(class-transformer@0.5.1)(class-validator@0.14.1)(reflect-metadata@0.2.1)(rxjs@7.8.1)(supports-color@10.2.2))(@nestjs/core@12.0.3)(@opentelemetry/api@1.9.1)(crossws@0.4.4)(express@5.2.1(supports-color@10.2.2))(fastify@5.12.7)(rxjs@7.8.1)(ws@8.23.4)':
     dependencies:
       '@nestjs/common': 12.0.3(class-transformer@0.5.1)(class-validator@0.14.1)(reflect-metadata@0.2.1)(rxjs@7.8.1)(supports-color@10.2.2)
       '@nestjs/core': 12.0.3(@nestjs/common@12.0.3(class-transformer@0.5.1)(class-validator@0.14.1)(reflect-metadata@0.2.1)(rxjs@7.8.1)(supports-color@10.2.2))(@nestjs/platform-express@12.0.3)(@nestjs/websockets@12.0.3)(reflect-metadata@0.2.1)(rxjs@7.8.1)
       '@orpc/client': 1.15.7(@opentelemetry/api@1.9.1)
       '@orpc/contract': 1.15.7(@opentelemetry/api@1.9.1)
-      '@orpc/openapi': 1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.1)
+      '@orpc/openapi': 1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.4)
       '@orpc/openapi-client': 1.15.7(@opentelemetry/api@1.9.1)
-      '@orpc/server': 1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.1)
+      '@orpc/server': 1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.4)
       '@orpc/shared': 1.15.7(@opentelemetry/api@1.9.1)
       '@orpc/standard-server': 1.15.7(@opentelemetry/api@1.9.1)
       '@orpc/standard-server-fastify': 1.15.7(@opentelemetry/api@1.9.1)(fastify@5.12.7)
@@ -24397,13 +24393,13 @@ snapshots:
     transitivePeerDependencies:
       - '@opentelemetry/api'
 
-  '@orpc/openapi@1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.1)':
+  '@orpc/openapi@1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.4)':
     dependencies:
       '@orpc/client': 1.15.7(@opentelemetry/api@1.9.1)
       '@orpc/contract': 1.15.7(@opentelemetry/api@1.9.1)
       '@orpc/interop': 1.15.7
       '@orpc/openapi-client': 1.15.7(@opentelemetry/api@1.9.1)
-      '@orpc/server': 1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.1)
+      '@orpc/server': 1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.4)
       '@orpc/shared': 1.15.7(@opentelemetry/api@1.9.1)
       '@orpc/standard-server': 1.15.7(@opentelemetry/api@1.9.1)
       json-schema-typed: 8.0.2
@@ -24414,7 +24410,7 @@ snapshots:
       - fastify
       - ws
 
-  '@orpc/server@1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.1)':
+  '@orpc/server@1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.4)':
     dependencies:
       '@orpc/client': 1.15.7(@opentelemetry/api@1.9.1)
       '@orpc/contract': 1.15.7(@opentelemetry/api@1.9.1)
@@ -24429,7 +24425,7 @@ snapshots:
       cookie: 1.1.1
     optionalDependencies:
       crossws: 0.4.4
-      ws: 8.23.1
+      ws: 8.23.4
     transitivePeerDependencies:
       - '@opentelemetry/api'
       - fastify
@@ -24488,12 +24484,12 @@ snapshots:
     transitivePeerDependencies:
       - '@opentelemetry/api'
 
-  '@orpc/zod@1.15.7(@opentelemetry/api@1.9.1)(@orpc/contract@1.15.7(@opentelemetry/api@1.9.1))(@orpc/server@1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.1))(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.1)(zod@4.6.7)':
+  '@orpc/zod@1.15.7(@opentelemetry/api@1.9.1)(@orpc/contract@1.15.7(@opentelemetry/api@1.9.1))(@orpc/server@1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.4))(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.4)(zod@4.6.7)':
     dependencies:
       '@orpc/contract': 1.15.7(@opentelemetry/api@1.9.1)
-      '@orpc/json-schema': 1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.1)
-      '@orpc/openapi': 1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.1)
-      '@orpc/server': 1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.1)
+      '@orpc/json-schema': 1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.4)
+      '@orpc/openapi': 1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.4)
+      '@orpc/server': 1.15.7(@opentelemetry/api@1.9.1)(crossws@0.4.4)(fastify@5.12.7)(ws@8.23.4)
       '@orpc/shared': 1.15.7(@opentelemetry/api@1.9.1)
       escape-string-regexp: 5.0.0
       wildcard-match: 5.1.6
@@ -25796,14 +25792,14 @@ snapshots:
 
   '@redocly/config@0.22.0': {}
 
-  '@redocly/openapi-core@1.34.21(supports-color@10.2.2)':
+  '@redocly/openapi-core@1.34.25(supports-color@10.2.2)':
     dependencies:
       '@redocly/ajv': 8.11.2
       '@redocly/config': 0.22.0
       colorette: 1.4.0
       https-proxy-agent: 7.0.6(supports-color@10.2.2)
       js-levenshtein: 1.1.6
-      js-yaml: 4.3.2
+      js-yaml: 4.3.3
       minimatch: 5.1.9
       pluralize: 8.0.0
       yaml-ast-parser: 0.0.43
@@ -26243,7 +26239,7 @@ snapshots:
     dependencies:
       '@sentry/core': 11.4.0
       dotenv: 17.4.2
-      glob: 14.0.6
+      glob: 15.0.20
       magic-string: 1.0.0
       oxc-parser: 0.152.0
       sentry: 0.45.0
@@ -26257,7 +26253,7 @@ snapshots:
     dependencies:
       '@sentry/core': 11.4.0
       dotenv: 17.4.2
-      glob: 14.0.6
+      glob: 15.0.20
       magic-string: 1.0.0
       oxc-parser: 0.152.0
       sentry: 0.45.0
@@ -28083,7 +28079,7 @@ snapshots:
 
   archiver-utils@5.0.2:
     dependencies:
-      glob: 14.0.6
+      glob: 15.0.20
       graceful-fs: 4.2.11
       is-stream: 2.0.1
       lazystream: 1.0.1
@@ -28942,7 +28938,7 @@ snapshots:
   cosmiconfig@8.3.6(typescript@6.0.3):
     dependencies:
       import-fresh: 3.3.0
-      js-yaml: 4.3.2
+      js-yaml: 4.3.3
       parse-json: 5.2.0
       path-type: 4.0.0
     optionalDependencies:
@@ -28952,7 +28948,7 @@ snapshots:
     dependencies:
       env-paths: 2.2.1
       import-fresh: 3.3.0
-      js-yaml: 4.3.2
+      js-yaml: 4.3.3
       parse-json: 5.2.0
     optionalDependencies:
       typescript: 6.0.3
@@ -30578,11 +30574,10 @@ snapshots:
 
   glob-to-regexp@0.3.0: {}
 
-  glob@14.0.6:
+  glob@15.0.20:
     dependencies:
       minimatch: 11.0.31
-      minipass: 7.1.3
-      path-scurry: 3.0.0
+      path-scurry: 4.1.8
 
   glob@7.2.3:
     dependencies:
@@ -30654,7 +30649,7 @@ snapshots:
       buffer-image-size: 0.6.4
       entities: 7.0.1
       whatwg-mimetype: 3.0.0
-      ws: 8.23.1
+      ws: 8.23.4
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -31364,12 +31359,12 @@ snapshots:
 
   js-tokens@4.0.0: {}
 
-  js-yaml@3.15.2:
+  js-yaml@3.15.3:
     dependencies:
       argparse: 1.0.10
       esprima: 4.0.1
 
-  js-yaml@4.3.2:
+  js-yaml@4.3.3:
     dependencies:
       argparse: 2.0.1
 
@@ -31401,7 +31396,7 @@ snapshots:
       webidl-conversions: 8.0.1
       whatwg-mimetype: 4.0.0
       whatwg-url: 15.1.0
-      ws: 8.23.1
+      ws: 8.23.4
       xml-name-validator: 5.0.0
     transitivePeerDependencies:
       - '@noble/hashes'
@@ -32419,8 +32414,6 @@ snapshots:
       xml: 1.0.1
       xml2js: 0.5.0
 
-  minipass@7.1.3: {}
-
   mkdirp-classic@0.5.3: {}
 
   mkdirp@0.5.6:
@@ -32724,7 +32717,7 @@ snapshots:
       find-up: 4.1.0
       foreground-child: 3.3.0
       get-package-type: 0.1.0
-      glob: 14.0.6
+      glob: 15.0.20
       istanbul-lib-coverage: 3.2.2
       istanbul-lib-hook: 3.0.0
       istanbul-lib-instrument: 6.0.3(supports-color@10.2.2)
@@ -32865,7 +32858,7 @@ snapshots:
 
   openapi-typescript@7.13.0(typescript@6.0.3):
     dependencies:
-      '@redocly/openapi-core': 1.34.21(supports-color@10.2.2)
+      '@redocly/openapi-core': 1.34.25(supports-color@10.2.2)
       ansi-colors: 4.1.3
       change-case: 5.4.4
       parse-json: 8.3.0
@@ -33131,10 +33124,7 @@ snapshots:
 
   path-parse@1.0.7: {}
 
-  path-scurry@3.0.0:
-    dependencies:
-      lru-cache: 11.5.3
-      minipass: 7.1.3
+  path-scurry@4.1.8: {}
 
   path-to-regexp@0.1.13: {}
 
@@ -34790,11 +34780,11 @@ snapshots:
 
   rimraf@5.0.5:
     dependencies:
-      glob: 14.0.6
+      glob: 15.0.20
 
   rimraf@6.1.3:
     dependencies:
-      glob: 14.0.6
+      glob: 15.0.20
       package-json-from-dist: 1.0.1
 
   robust-predicates@3.0.3: {}
@@ -35636,7 +35626,7 @@ snapshots:
     dependencies:
       '@jridgewell/gen-mapping': 0.3.13
       commander: 4.1.1
-      glob: 14.0.6
+      glob: 15.0.20
       lines-and-columns: 1.2.4
       mz: 2.7.0
       pirates: 4.0.6
@@ -35786,7 +35776,7 @@ snapshots:
   test-exclude@8.0.0:
     dependencies:
       '@istanbuljs/schema': 0.1.3
-      glob: 14.0.6
+      glob: 15.0.20
       minimatch: 11.0.31
 
   testcontainers@11.10.0(supports-color@10.2.2):
@@ -36655,7 +36645,7 @@ snapshots:
       opener: 1.5.2
       picocolors: 1.0.0
       sirv: 2.0.4
-      ws: 7.5.14
+      ws: 7.5.16
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -36889,9 +36879,9 @@ snapshots:
       signal-exit: 3.0.7
       typedarray-to-buffer: 3.1.5
 
-  ws@7.5.14: {}
+  ws@7.5.16: {}
 
-  ws@8.23.1: {}
+  ws@8.23.4: {}
 
   xlsx@https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz: {}
 

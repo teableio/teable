@@ -1,7 +1,11 @@
+import { createUniqueNamer } from '../domain/shared/uniqueName';
 import type { FieldId } from '../domain/table/fields/FieldId';
 import { FieldCondition } from '../domain/table/fields/types/FieldCondition';
 import { FormulaExpression } from '../domain/table/fields/types/FormulaExpression';
+import type { Table } from '../domain/table/Table';
 import type { ITableFieldInput } from '../schemas/field';
+import { fieldSnapshotSchema } from './ApplyFieldSnapshotCommand';
+import type { CreateFieldsCommand } from './CreateFieldsCommand';
 
 type FieldDefinition = ITableFieldInput & { readonly id: string };
 
@@ -59,6 +63,51 @@ const sourcesOf = (field: ITableFieldInput): FieldSources => {
     default:
       return { needed: [], read: [] };
   }
+};
+
+/** A reader in the batch needs the implicit other end before creation side effects run. */
+export const selfLinkRestores = (
+  table: Table,
+  fields: ReadonlyArray<ITableFieldInput>,
+  rawFields: ReadonlyArray<unknown>
+) => {
+  if (fields.length < 2) return;
+  const links = new Map<string, number>();
+  for (const [index, field] of fields.entries()) {
+    if (field.type !== 'link') continue;
+    const { foreignTableId, isOneWay, symmetricFieldId } = field.options;
+    if (foreignTableId === table.id().toString() && !isOneWay && symmetricFieldId) {
+      links.set(symmetricFieldId, index);
+    }
+  }
+  if (!links.size) return;
+  const live = table.getFields();
+  for (const field of live) links.delete(field.id().toString());
+  for (const field of fields) if (field.id) links.delete(field.id);
+  if (!links.size) return;
+
+  const names = createUniqueNamer([
+    ...live.map((field) => field.name().toString()),
+    ...fields.flatMap((field) => field.name?.trim() || []),
+  ]);
+  const restores: NonNullable<CreateFieldsCommand['selfLinkRestores']> = {};
+  for (const field of fields) {
+    for (const id of sourcesOf(field).needed) {
+      const index = links.get(id);
+      if (index === undefined) continue;
+      const raw = rawFields[index];
+      const saved =
+        raw && typeof raw === 'object' && 'symmetricField' in raw
+          ? fieldSnapshotSchema.shape.symmetricField.safeParse(raw.symmetricField).data
+          : undefined;
+      restores[id] =
+        saved?.id === id
+          ? { ...saved, name: names(saved.name) }
+          : { id, name: names(table.name().toString()), description: null, views: [] };
+      links.delete(id);
+    }
+  }
+  return Object.keys(restores).length ? restores : undefined;
 };
 
 /**

@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -17,6 +17,7 @@ import {
   MemoryUndoRedoStore,
   ProjectionHandler,
   RecordsBatchUpdated,
+  RestoreFieldStreamCommand,
   startOperationAttribution,
   UndoCommand,
   UpdateRecordCommand,
@@ -27,6 +28,9 @@ import {
   type ICommandBus,
   type IExecutionContext,
   type IPublicCommand,
+  type ITableRecordRepository,
+  type RestoreFieldStreamEvent,
+  type RestoreFieldStreamResult,
   type Result,
   type UndoResult,
 } from '@teable/v2-core';
@@ -78,10 +82,11 @@ const waitingByteLimit = 200_000;
 setFlagsFromString('--expose-gc');
 const collectGarbage = runInNewContext('gc') as () => void;
 
-describe('undo of a field delete with more values than one page', { timeout }, () => {
+describe('field delete with more values than one page', { timeout }, () => {
   const listener = new UpdateListener();
+  /** Where the temporary files of this spec go. */
+  const scratch = mkdtempSync(join(tmpdir(), 'field-trash-value-pages-'));
   let runtime: IV2NodeTestContainer;
-  let spools: string;
   let db: Kysely<never>;
   let trash: V2FieldTrashRepository;
   let tableId: string;
@@ -167,8 +172,27 @@ describe('undo of a field delete with more values than one page', { timeout }, (
     return rows;
   };
   const trashRows = async () =>
-    (await sql<{ id: string }>`select id from table_trash where table_id = ${tableId}`.execute(db))
-      .rows;
+    (
+      await sql<{ id: string; type: string }>`
+        select id, resource_type as type from table_trash where table_id = ${tableId}
+      `.execute(db)
+    ).rows;
+
+  /** Restores the only entry of the trash in another window. */
+  const restoreByHand = async () => {
+    const [entry] = await trashRows();
+    const events: RestoreFieldStreamEvent[] = [];
+    const stream = await done<RestoreFieldStreamResult>(
+      RestoreFieldStreamCommand.create({ tableId, trashId: entry!.id })._unsafeUnwrap(),
+      'b'
+    );
+    for await (const event of stream) events.push(event);
+    return events;
+  };
+  /** The files such a restore keeps the values in. */
+  const copies = () =>
+    readdirSync(scratch).filter((name) => name.startsWith('teable-field-trash-'));
+  const emptyTrash = () => sql`delete from table_trash where table_id = ${tableId}`.execute(db);
 
   /** Passes the pages of the next reads on through this. */
   const readThrough = (
@@ -190,10 +214,9 @@ describe('undo of a field delete with more values than one page', { timeout }, (
     // The database has one session here: when a timer updates the activity of computed fields in
     // a transaction of its own, its commit ends the one of an undo, and the cursor in it.
     vi.stubEnv('COMPUTED_ACTIVITY_ASYNC_PROJECTION', 'false');
-    spools = await mkdtemp(join(tmpdir(), 'teable-undo-test-'));
     runtime = await createV2NodeTestContainer({
       connectionString: 'memory://',
-      importEventSpoolFactory: new NodeImportEventSpoolFactory(spools, waitingByteLimit),
+      importEventSpoolFactory: new NodeImportEventSpoolFactory(scratch, waitingByteLimit),
     });
     const { container } = runtime;
     db = container.resolve(v2DataDbTokens.db);
@@ -214,11 +237,12 @@ describe('undo of a field delete with more values than one page', { timeout }, (
 
   afterAll(async () => {
     await runtime.dispose();
-    await rm(spools, { recursive: true, force: true });
+    rmSync(scratch, { recursive: true, force: true });
   }, timeout);
 
   beforeEach(async () => {
     vi.stubEnv('TEABLE_FIELD_TRASH_RECORD_WRITES', 'true');
+    vi.stubEnv('TMPDIR', scratch);
     const table = await createTable('Many values', [
       { type: 'singleLineText', name: 'Title', isPrimary: true },
       { type: 'number', name: 'Amount' },
@@ -236,10 +260,12 @@ describe('undo of a field delete with more values than one page', { timeout }, (
     listener.ready = Promise.resolve();
   }, timeout);
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
-  });
+    // Neither a restore nor what is told of it in the background leaves a file behind.
+    await vi.waitFor(() => expect(readdirSync(scratch)).toEqual([]), timeout);
+  }, 2 * timeout);
 
   const amounts = Array.from({ length: count }, (_, index) => (index % 10 ? index : null));
   const withAmount = amounts.filter((value) => value !== null).length;
@@ -359,7 +385,7 @@ describe('undo of a field delete with more values than one page', { timeout }, (
     const files: number[] = [];
     readThrough(async function* (values, context) {
       for await (const page of values.pages(context)) {
-        files.push((await readdir(spools)).length);
+        files.push(readdirSync(scratch).length);
         yield page;
       }
     });
@@ -377,7 +403,7 @@ describe('undo of a field delete with more values than one page', { timeout }, (
     expect(await undone).toBe('done');
     expect(files).toHaveLength(12);
     expect(Math.max(...files)).toBe(2);
-    await vi.waitFor(async () => expect(await readdir(spools)).toEqual([]), timeout);
+    await vi.waitFor(() => expect(readdirSync(scratch)).toEqual([]), timeout);
     expect(
       fieldIds.map((id) =>
         listener.heard
@@ -552,5 +578,82 @@ describe('undo of a field delete with more values than one page', { timeout }, (
         return index === count - 1 ? null : recordIdOf(index + 1);
       })
     );
+  });
+
+  it('restores them by hand a page at a time, from a copy it removes', async () => {
+    await deleteField(amount);
+    const repository = runtime.container.resolve<ITableRecordRepository>(
+      v2CoreTokens.tableRecordRepository
+    );
+    const write = repository.updateManyStream.bind(repository);
+    const copiesAtWrite: number[] = [];
+    vi.spyOn(repository, 'updateManyStream').mockImplementation((...args) => {
+      copiesAtWrite.push(copies().length);
+      return write(...args);
+    });
+
+    const events = await restoreByHand();
+
+    expect(events.at(-1)).toEqual({
+      id: 'done',
+      totalCount: withAmount,
+      updatedCount: withAmount,
+    });
+    expect(
+      events.flatMap((event) =>
+        event.id === 'progress' && event.phase === 'restoring' ? event.updatedCount : []
+      )
+    ).toEqual([500, 1000, withAmount]);
+    expect((await cells('Amount')).map(({ value }) => value)).toEqual(amounts);
+    // They stay for the undo of the window that deleted the field.
+    expect(await trashRows()).toEqual([{ id: expect.any(String), type: 'fieldUndoValues' }]);
+    expect(copiesAtWrite).toEqual([1, 1, 1]);
+    expect(copies()).toEqual([]);
+  });
+
+  it('restores all of them by hand when the trash is emptied after it began to', async () => {
+    await deleteField(amount);
+    const check = trash.getFieldTrashSnapshotText.bind(trash);
+    vi.spyOn(trash, 'getFieldTrashSnapshotText').mockImplementationOnce(async (...args) => {
+      const snapshot = await check(...args);
+      await emptyTrash();
+      return snapshot;
+    });
+
+    expect((await restoreByHand()).at(-1)).toMatchObject({ id: 'done', updatedCount: withAmount });
+    expect((await cells('Amount')).map(({ value }) => value)).toEqual(amounts);
+  });
+
+  it.each([
+    [
+      'the trash was emptied while it copied them',
+      { code: 'restore_field_stream.trash_not_found' },
+      () => {
+        const check = trash.getFieldTrashSnapshotText.bind(trash);
+        vi.spyOn(trash, 'getFieldTrashSnapshotText').mockImplementationOnce(async (...args) => {
+          await emptyTrash();
+          return check(...args);
+        });
+      },
+    ],
+    [
+      'there is no place to copy them to',
+      {
+        code: 'restore_field_stream.copy_failed',
+        // Not the path that is missing.
+        message: 'The values of the field could not be copied out of the trash',
+      },
+      () => vi.stubEnv('TMPDIR', join(scratch, 'missing')),
+    ],
+  ])('brings back no field by hand when %s', async (_case, error, prepare) => {
+    await deleteField(amount);
+    prepare();
+
+    expect((await restoreByHand()).at(-1)).toMatchObject({ id: 'error', ...error });
+    const { rows } = await sql`
+      select id from field where id = ${amount} and deleted_time is null
+    `.execute(db);
+    expect(rows).toEqual([]);
+    expect(copies()).toEqual([]);
   });
 });

@@ -320,37 +320,6 @@ describe('FieldTypeConversionVisitor', () => {
         expect(sqls[0]).toMatch(/\[0-9\]\{4\}.*\[0-9\]\{2\}.*\[0-9\]\{2\}/);
       });
 
-      it('parses the field date format in the field timezone', () => {
-        const formatting = DateTimeFormatting.create({
-          date: DateFormattingPreset.European,
-          time: TimeFormatting.None,
-          timeZone: 'Asia/Shanghai',
-        })._unsafeUnwrap();
-        const sql = getVisitorSqls(
-          mkTextField(),
-          createDtField('tgtEu', 'European Date', DB_FIELD_NAME, formatting)._unsafeUnwrap()
-        )[0];
-        expect(sql).toContain('regexp_match');
-        expect(sql).toContain('Asia/Shanghai');
-        expect(sql).toContain('([0-9]{1,2})/([0-9]{1,2})/([0-9]{4})$');
-      });
-
-      it('requires zero-padded day and month when parsing DD/MM/YYYY text', () => {
-        const formatting = DateTimeFormatting.create({
-          date: DateFormattingPreset.DDMMYYYY,
-          time: TimeFormatting.None,
-          timeZone: 'Asia/Shanghai',
-        })._unsafeUnwrap();
-        const sql = getVisitorSqls(
-          mkTextField(),
-          createDtField('tgtDdMmYyyy', 'DDMMYYYY Date', DB_FIELD_NAME, formatting)._unsafeUnwrap()
-        )[0];
-        expect(sql).toContain('regexp_match');
-        expect(sql).toContain('Asia/Shanghai');
-        expect(sql).toContain('^([0-9]{2})/([0-9]{2})/([0-9]{4})$');
-        expect(sql).not.toContain('([0-9]{1,2})/([0-9]{1,2})/([0-9]{4})$');
-      });
-
       it('interprets a timezone-less timestamp in the field timezone', () => {
         const formatting = DateTimeFormatting.create({
           date: DateFormattingPreset.ISO,

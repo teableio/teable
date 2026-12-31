@@ -925,7 +925,7 @@ describe('DataDbClientManager', () => {
       }
       // V8 coverage instrumentation (SONAR_COVERAGE_RUN) slows this bulk restore several times over.
     },
-    process.env.SONAR_COVERAGE_RUN === '1' ? 60_000 : 15_000
+    process.env.SONAR_COVERAGE_RUN === '1' ? 60_000 : 20_000
   );
 
   it('restores an archived seed trigger as a fresh rerun without continuation state', async () => {

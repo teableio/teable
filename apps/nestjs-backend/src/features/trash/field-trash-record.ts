@@ -1,4 +1,4 @@
-import type { Generated, Kysely, QueryExecutorProvider } from 'kysely';
+import type { Expression, Generated, Kysely, QueryExecutorProvider } from 'kysely';
 import { sql } from 'kysely';
 import { chunk } from 'lodash';
 
@@ -346,23 +346,50 @@ const normalizeDateValue = (value: unknown) => {
   return Number.isNaN(time) ? value : new Date(time).toISOString();
 };
 
-/**
- * The values of an entry, by record. With links they are in the order they were copied in, as far
- * as PostgreSQL keeps it: that of the rows of the table, which is the one a delete that holds the
- * values itself reads them in. The links in the cells of the other half come back in that order.
- */
-export const readFieldTrashRecords = async (
+/** A transaction reads one column or entry at a time. */
+const FIELD_TRASH_CURSOR = 'field_trash_values';
+
+/** The rows of a query, at most `pageSize` at once, while the transaction `trx` stays open. */
+async function* cursorPages<T>(
+  trx: IFieldTrashRecordExecutor,
+  query: Expression<unknown>,
+  pageSize: number
+): AsyncGenerator<T[]> {
+  const cursor = sql.id(FIELD_TRASH_CURSOR);
+  await sql`DECLARE ${cursor} NO SCROLL CURSOR FOR ${query}`.execute(trx);
+  let isLast = false;
+  while (!isLast) {
+    const { rows } = await sql<T>`
+      FETCH FORWARD ${sql.lit(pageSize)} FROM ${cursor}
+    `.execute(trx);
+    isLast = rows.length < pageSize;
+    if (rows.length) yield rows;
+  }
+  // Where the caller stops before, it gives up on the transaction and the cursor goes with it.
+  await sql`CLOSE ${cursor}`.execute(trx);
+}
+
+/** The records of an entry. */
+export type IFieldTrashRecordsSource = {
+  readonly trashId: string;
+  readonly dateFieldIds: ReadonlySet<string>;
+  readonly hasLinks: boolean;
+};
+
+const fieldTrashRecords = (
   db: IFieldTrashRecordExecutor,
-  trashId: string,
-  dateFieldIds: ReadonlySet<string>,
-  hasLinks: boolean
-): Promise<IFieldTrashRecord[]> => {
-  const rows: IFieldTrashRecord[] = await db
+  { trashId, hasLinks }: IFieldTrashRecordsSource
+) =>
+  db
     .selectFrom(FIELD_TRASH_RECORD_TABLE)
     .select(['record_id as id', 'fields'])
     .where('trash_id', '=', trashId)
-    .orderBy(sql.ref(hasLinks ? 'ctid' : 'record_id'))
-    .execute();
+    .orderBy(sql.ref(hasLinks ? 'ctid' : 'record_id'));
+
+const asApiRecords = (
+  rows: IFieldTrashRecord[],
+  { dateFieldIds }: IFieldTrashRecordsSource
+): IFieldTrashRecord[] => {
   if (!dateFieldIds.size) return rows;
   for (const row of rows) {
     for (const fieldId of dateFieldIds) {
@@ -371,6 +398,27 @@ export const readFieldTrashRecords = async (
   }
   return rows;
 };
+
+/**
+ * The values of an entry, by record. With links they are in the order they were copied in, as far
+ * as PostgreSQL keeps it: that of the rows of the table, which is the one a delete that holds the
+ * values itself reads them in. The links in the cells of the other half come back in that order.
+ */
+export const readFieldTrashRecords = async (
+  db: IFieldTrashRecordExecutor,
+  source: IFieldTrashRecordsSource
+): Promise<IFieldTrashRecord[]> =>
+  asApiRecords(await fieldTrashRecords(db, source).execute(), source);
+
+/** The same, at most `pageSize` records at once, while the transaction `trx` stays open. */
+export async function* readFieldTrashRecordPages(
+  trx: IFieldTrashRecordExecutor,
+  source: IFieldTrashRecordsSource,
+  pageSize: number
+): AsyncGenerator<IFieldTrashRecord[]> {
+  const pages = cursorPages<IFieldTrashRecord>(trx, fieldTrashRecords(trx, source), pageSize);
+  for await (const page of pages) yield asApiRecords(page, source);
+}
 
 /** Where the values of a field are: see {@link readFieldTrashRecordValues}. */
 export type IFieldTrashRecordValuesSource = {
@@ -469,9 +517,6 @@ export const hasFieldTrashRecordValues = async (
     .limit(1)
     .executeTakeFirst()) !== undefined;
 
-/** A transaction reads one column at a time. */
-const FIELD_TRASH_VALUES_CURSOR = 'field_trash_values';
-
 /**
  * The same values without those that are `null`, at most `pageSize` at once. `trx` is a
  * transaction, which stays open until the last page.
@@ -481,19 +526,10 @@ export async function* readFieldTrashRecordValuePages(
   source: IFieldTrashRecordValuesSource,
   pageSize: number
 ): AsyncGenerator<IFieldTrashRecordValue[]> {
-  const cursor = sql.id(FIELD_TRASH_VALUES_CURSOR);
   const values = fieldTrashRecordValuesLeft(trx, source).orderBy(copyOrder(source));
-  await sql`DECLARE ${cursor} NO SCROLL CURSOR FOR ${values}`.execute(trx);
-  let isLast = false;
-  while (!isLast) {
-    const { rows } = await sql<IFieldTrashRecordValue>`
-      FETCH FORWARD ${sql.lit(pageSize)} FROM ${cursor}
-    `.execute(trx);
-    isLast = rows.length < pageSize;
-    if (rows.length) yield asApiValues(rows, source);
+  for await (const page of cursorPages<IFieldTrashRecordValue>(trx, values, pageSize)) {
+    yield asApiValues(page, source);
   }
-  // Where the caller stops before, it gives up on the transaction and the cursor goes with it.
-  await sql`CLOSE ${cursor}`.execute(trx);
 }
 
 /** Adds the copied values to the records a snapshot carried inline. */

@@ -63,6 +63,7 @@ import { CommandHandler, type ICommandHandler } from './CommandHandler';
 import { CreateFieldsCommand } from './CreateFieldsCommand';
 import type { CreateFieldsResult } from './CreateFieldsHandler';
 import { isComputedFieldType } from './FieldValidation';
+import { selfLinkRestores } from './restoreFieldOrder';
 import {
   extractDeferredFieldConstraints,
   extractRestoreFieldColumnMeta,
@@ -109,6 +110,30 @@ export type RestoreFieldStreamResult = AsyncIterable<RestoreFieldStreamEvent>;
 
 const MAX_RESTORE_FIELD_STREAM_BUFFERED_EVENTS = 64;
 const EXISTING_RECORD_QUERY_CHUNK_SIZE = 5000;
+
+/** What is written into the fields that come back, never more than a page of it in memory. */
+type RestoreValues = FieldTrashRepositoryPort.FieldTrashRecordPages & {
+  readonly recordCount: number;
+  /** The fields any of the records has a value of. */
+  readonly fieldIds: ReadonlySet<string>;
+};
+
+/** What a field with constraints gets: how many values, and for a unique one the different ones. */
+type ConstrainedValues = {
+  readonly constraint: DeferredFieldConstraint;
+  valueCount: number;
+  readonly uniqueKeys: Set<string>;
+};
+
+type RestorePlan = {
+  readonly table: Table;
+  readonly trash: FieldTrashRepositoryPort.FieldTrashSnapshot;
+  readonly fields: ReadonlyArray<unknown>;
+  readonly fieldInputs: ReadonlyArray<ITableFieldInput>;
+  readonly resumeRecords: ReadonlyArray<FieldTrashRepositoryPort.FieldTrashRecordSnapshot>;
+  readonly values: RestoreValues;
+  readonly totalCount: number;
+};
 
 type RestoreRecordValuesFailure = {
   readonly error: DomainError;
@@ -234,7 +259,19 @@ export class RestoreFieldStreamApplicationService {
       return;
     }
 
-    const plan = restorePlanResult.value;
+    try {
+      await this.restorePlanned(context, command, restorePlanResult.value, queue);
+    } finally {
+      await restorePlanResult.value.values.dispose();
+    }
+  }
+
+  private async restorePlanned(
+    context: ExecutionContextPort.IExecutionContext,
+    command: RestoreFieldStreamCommand,
+    plan: RestorePlan,
+    queue: AsyncIterableQueue<RestoreFieldStreamEvent>
+  ): Promise<void> {
     queue.push(this.createProgressEvent('preparing', plan.totalCount, 0, 0, -1));
 
     // A redo can recreate this trash row under the same id while the stream waits;
@@ -271,7 +308,7 @@ export class RestoreFieldStreamApplicationService {
       context,
       plan.table,
       plan.fields,
-      plan.records
+      plan.values
     );
     if (constraintPrecheckResult.isErr()) {
       queue.push(
@@ -292,7 +329,7 @@ export class RestoreFieldStreamApplicationService {
       plan.table,
       plan.fields,
       plan.fieldInputs,
-      plan.records.length > 0
+      plan.values.recordCount > 0
     );
     if (restoredOutcomeResult.isErr()) {
       queue.push(
@@ -306,7 +343,7 @@ export class RestoreFieldStreamApplicationService {
       context,
       command,
       restoredOutcome.table,
-      plan.records,
+      plan.values,
       queue
     );
     if (restoreResult.isErr()) {
@@ -460,20 +497,7 @@ export class RestoreFieldStreamApplicationService {
   private async prepareRestorePlan(
     context: ExecutionContextPort.IExecutionContext,
     command: RestoreFieldStreamCommand
-  ): Promise<
-    Result<
-      {
-        table: Table;
-        trash: FieldTrashRepositoryPort.FieldTrashSnapshot;
-        fields: ReadonlyArray<unknown>;
-        fieldInputs: ReadonlyArray<ITableFieldInput>;
-        resumeRecords: ReadonlyArray<FieldTrashRepositoryPort.FieldTrashRecordSnapshot>;
-        records: ReadonlyArray<FieldTrashRepositoryPort.FieldTrashRecordSnapshot>;
-        totalCount: number;
-      },
-      DomainError
-    >
-  > {
+  ): Promise<Result<RestorePlan, DomainError>> {
     const service = this; // NOSONAR typescript:S7740 -- generator functions cannot be arrow functions, so `this` must be captured
     return safeTry(async function* () {
       const table = yield* await service.tableQueryService.getById(context, command.tableId);
@@ -504,20 +528,84 @@ export class RestoreFieldStreamApplicationService {
         // Normalize first: legacy lookups have the type of the field they display.
         if (id && type !== 'lookup' && !isComputedFieldType(type)) writableIds.add(id);
       }
-      // Computed values come from field creation/backfill and current dependencies, not trash.
-      const compactedRecords = service.compactFieldRestoreRecords(trash.records, writableIds);
       const resumeRecords = yield* await service.prepareResumeRecords(context, table, trash);
-      const records = yield* await service.filterExistingRecords(context, table, compactedRecords);
+      const values = yield* await service.prepareRestoreValues(
+        context,
+        table,
+        trash,
+        writableIds,
+        command.batchSize
+      );
       return ok({
         table,
         trash,
         fields,
         fieldInputs,
-        records,
+        values,
         resumeRecords,
-        totalCount: records.length + resumeRecords.length,
+        totalCount: values.recordCount + resumeRecords.length,
       });
     });
+  }
+
+  /** The values of the fields in `writableIds`, for the records that still exist. */
+  private async prepareRestoreValues(
+    context: ExecutionContextPort.IExecutionContext,
+    table: Table,
+    trash: FieldTrashRepositoryPort.FieldTrashSnapshot,
+    writableIds: ReadonlySet<string>,
+    pageSize: number
+  ): Promise<Result<RestoreValues, DomainError>> {
+    const stored =
+      trash.copyRecords && writableIds.size > 0
+        ? await trash.copyRecords(pageSize)
+        : ok(FieldTrashRepositoryPort.loadedFieldTrashRecords(trash.records, pageSize));
+    if (stored.isErr()) return err(stored.error);
+
+    let isPrepared = false;
+    try {
+      const values = await this.countRestoreValues(context, table, stored.value, writableIds);
+      isPrepared = values.isOk();
+      return values;
+    } finally {
+      if (!isPrepared) await stored.value.dispose();
+    }
+  }
+
+  private async countRestoreValues(
+    context: ExecutionContextPort.IExecutionContext,
+    table: Table,
+    stored: FieldTrashRepositoryPort.FieldTrashRecordPages,
+    writableIds: ReadonlySet<string>
+  ): Promise<Result<RestoreValues, DomainError>> {
+    const service = this; // NOSONAR typescript:S7740 -- generator functions cannot be arrow functions, so `this` must be captured
+    const deletedIds = new Set<string>();
+    const pages = async function* (): AsyncGenerator<
+      Result<ReadonlyArray<FieldTrashRepositoryPort.FieldTrashRecordSnapshot>, DomainError>
+    > {
+      for await (const page of stored.pages()) {
+        yield page.map((records) =>
+          // Computed values come from field creation/backfill and current dependencies, not trash.
+          service
+            .compactFieldRestoreRecords(records, writableIds)
+            .filter(({ id }) => !deletedIds.has(id))
+        );
+      }
+    };
+
+    let recordCount = 0;
+    const fieldIds = new Set<string>();
+    for await (const page of pages()) {
+      if (page.isErr()) return err(page.error);
+      const deleted = await this.findDeletedRecordIds(context, table, page.value);
+      if (deleted.isErr()) return err(deleted.error);
+      for (const id of deleted.value) deletedIds.add(id);
+      recordCount += page.value.length - deleted.value.length;
+      for (const { fields } of page.value) {
+        for (const fieldId of Object.keys(fields ?? {})) fieldIds.add(fieldId);
+      }
+    }
+    return ok({ recordCount, fieldIds, pages, dispose: () => stored.dispose() });
   }
 
   private async prepareResumeRecords(
@@ -605,7 +693,6 @@ export class RestoreFieldStreamApplicationService {
       });
     }
 
-    const restoreColumnMeta = extractRestoreFieldColumnMeta(rawFields);
     const deferredConstraints = deferConstraints ? extractDeferredFieldConstraints(rawFields) : [];
     const snapshotReferenceFieldIds = extractRestoreFieldReferences(rawFields);
     const fields = deferredConstraints.length
@@ -620,6 +707,7 @@ export class RestoreFieldStreamApplicationService {
         )
       : fieldInputs;
 
+    const restoreColumnMeta = extractRestoreFieldColumnMeta(rawFields);
     const createCommandResult = CreateFieldsCommand.create(
       {
         baseId: table.baseId().toString(),
@@ -629,6 +717,7 @@ export class RestoreFieldStreamApplicationService {
       {
         linkStorageMode: 'trustedRehydrate',
         undoEntry: 'returned',
+        selfLinkRestores: selfLinkRestores(table, fields, rawFields),
         ...(restoreColumnMeta ? { restoreColumnMeta } : {}),
       }
     );
@@ -679,7 +768,7 @@ export class RestoreFieldStreamApplicationService {
     context: ExecutionContextPort.IExecutionContext,
     table: Table,
     rawFields: ReadonlyArray<unknown>,
-    survivingRecords: ReadonlyArray<FieldTrashRepositoryPort.FieldTrashRecordSnapshot>
+    values: RestoreValues
   ): Promise<Result<void, DomainError>> {
     const constraints = extractDeferredFieldConstraints(rawFields);
     if (constraints.length === 0) {
@@ -721,18 +810,13 @@ export class RestoreFieldStreamApplicationService {
       totalTableRecords = totalResult.value.total;
     }
 
-    for (const constraint of constraints) {
+    const counted = await this.countConstrainedValues(constraints, values);
+    if (counted.isErr()) return err(counted.error);
+
+    for (const { constraint, valueCount, uniqueKeys } of counted.value) {
       const fieldId = constraint.fieldId;
       const fieldName = fieldNamesById.get(fieldId);
-      const valuesByRecordId = new Map<string, unknown>();
-      for (const record of survivingRecords) {
-        const value = record.fields?.[fieldId];
-        if (!this.isEmptyRestoreValue(value)) {
-          valuesByRecordId.set(record.id, value);
-        }
-      }
-
-      if (constraint.notNull === true && valuesByRecordId.size < totalTableRecords) {
+      if (constraint.notNull === true && valueCount < totalTableRecords) {
         return err(
           domainError.validation({
             message: fieldName
@@ -744,27 +828,45 @@ export class RestoreFieldStreamApplicationService {
         );
       }
 
-      if (constraint.unique === true) {
-        const seenValues = new Set<string>();
-        for (const value of valuesByRecordId.values()) {
-          const normalizedKey = this.normalizeUniqueConstraintValueKey(value);
-          if (seenValues.has(normalizedKey)) {
-            return err(
-              domainError.validation({
-                message: fieldName
-                  ? `Cannot mark field "${fieldName}" as unique because existing records contain duplicate values.`
-                  : 'Cannot mark this field as unique because existing records contain duplicate values.',
-                code: 'validation.field.unique_existing_values',
-                details: fieldName ? { fieldId, fieldName } : { fieldId },
-              })
-            );
-          }
-          seenValues.add(normalizedKey);
-        }
+      if (constraint.unique === true && uniqueKeys.size < valueCount) {
+        return err(
+          domainError.validation({
+            message: fieldName
+              ? `Cannot mark field "${fieldName}" as unique because existing records contain duplicate values.`
+              : 'Cannot mark this field as unique because existing records contain duplicate values.',
+            code: 'validation.field.unique_existing_values',
+            details: fieldName ? { fieldId, fieldName } : { fieldId },
+          })
+        );
       }
     }
 
     return ok(undefined);
+  }
+
+  private async countConstrainedValues(
+    constraints: ReadonlyArray<DeferredFieldConstraint>,
+    values: RestoreValues
+  ): Promise<Result<ReadonlyArray<ConstrainedValues>, DomainError>> {
+    const counted = constraints.map((constraint): ConstrainedValues => ({
+      constraint,
+      valueCount: 0,
+      uniqueKeys: new Set(),
+    }));
+    for await (const page of values.pages()) {
+      if (page.isErr()) return err(page.error);
+      for (const { fields } of page.value) {
+        for (const field of counted) {
+          const value = fields?.[field.constraint.fieldId];
+          if (this.isEmptyRestoreValue(value)) continue;
+          field.valueCount += 1;
+          if (field.constraint.unique === true) {
+            field.uniqueKeys.add(this.normalizeUniqueConstraintValueKey(value));
+          }
+        }
+      }
+    }
+    return ok(counted);
   }
 
   private normalizeUniqueConstraintValueKey(value: unknown): string {
@@ -1151,16 +1253,20 @@ export class RestoreFieldStreamApplicationService {
     context: ExecutionContextPort.IExecutionContext,
     command: RestoreFieldStreamCommand,
     table: Table,
-    records: ReadonlyArray<FieldTrashRepositoryPort.FieldTrashRecordSnapshot>,
+    values: RestoreValues,
     queue: AsyncIterableQueue<RestoreFieldStreamEvent>
   ): Promise<Result<{ updatedCount: number }, RestoreRecordValuesFailure>> {
     let updatedCount = 0;
     let processedCount = 0;
     let batchIndex = 0;
-    const storedLinks = this.storedLinkFilters(table, records);
+    const storedLinks = this.storedLinkFilters(table, values.fieldIds);
 
-    for (let index = 0; index < records.length; index += command.batchSize) {
-      const chunk = records.slice(index, index + command.batchSize);
+    for await (const page of values.pages()) {
+      if (page.isErr()) {
+        return err({ error: page.error, batchIndex, processedCount, updatedCount });
+      }
+      const chunk = page.value;
+      if (chunk.length === 0) continue;
       const writable = await this.filterStoredLinks(context, storedLinks, chunk);
       if (writable.isErr()) {
         return err({ error: writable.error, batchIndex, processedCount, updatedCount });
@@ -1183,7 +1289,7 @@ export class RestoreFieldStreamApplicationService {
               queue.push(
                 this.createProgressEvent(
                   'restoring',
-                  records.length,
+                  values.recordCount,
                   processedCount,
                   updatedCount,
                   batchIndex
@@ -1205,9 +1311,8 @@ export class RestoreFieldStreamApplicationService {
   /** Of the columns that are written; a table can have many other links. */
   private storedLinkFilters(
     table: Table,
-    records: ReadonlyArray<FieldTrashRepositoryPort.FieldTrashRecordSnapshot>
+    written: ReadonlySet<string>
   ): ReadonlyMap<string, StoredLinkFilter> {
-    const written = new Set(records.flatMap((record) => Object.keys(record.fields ?? {})));
     const filters = new Map<string, StoredLinkFilter>();
     for (const field of table.getFields()) {
       const fieldId = field.id().toString();
@@ -1244,46 +1349,28 @@ export class RestoreFieldStreamApplicationService {
     return ok(result);
   }
 
-  private async filterExistingRecords(
+  /** Of these records, the ids of those the table no longer has. */
+  private async findDeletedRecordIds(
     context: ExecutionContextPort.IExecutionContext,
     table: Table,
     records: ReadonlyArray<FieldTrashRepositoryPort.FieldTrashRecordSnapshot>
-  ): Promise<
-    Result<ReadonlyArray<FieldTrashRepositoryPort.FieldTrashRecordSnapshot>, DomainError>
-  > {
-    const recordIds = records.map((record) => RecordId.forLookup(record.id));
-    const invalidRecordId = recordIds.find((result) => result.isErr());
-    if (invalidRecordId?.isErr()) {
-      return err(invalidRecordId.error);
+  ): Promise<Result<ReadonlyArray<string>, DomainError>> {
+    if (records.length === 0) return ok([]);
+    const recordIds: RecordId[] = [];
+    for (const { id } of records) {
+      const recordId = RecordId.forLookup(id);
+      if (recordId.isErr()) return err(recordId.error);
+      recordIds.push(recordId.value);
     }
-
-    if (recordIds.length === 0) {
-      return ok([]);
-    }
-
-    const existingIdSet = new Set<string>();
-    const parsedRecordIds = recordIds.map((result) => result._unsafeUnwrap());
-    for (
-      let offset = 0;
-      offset < parsedRecordIds.length;
-      offset += EXISTING_RECORD_QUERY_CHUNK_SIZE
-    ) {
-      const chunk = parsedRecordIds.slice(offset, offset + EXISTING_RECORD_QUERY_CHUNK_SIZE);
-      const queryResult = await this.tableRecordQueryRepository.find(
-        context,
-        table,
-        RecordByIdsSpec.create(chunk),
-        { includeTotal: false, mode: 'stored', idsOnly: true }
-      );
-      if (queryResult.isErr()) {
-        return err(queryResult.error);
-      }
-      for (const record of queryResult.value.records) {
-        existingIdSet.add(record.id);
-      }
-    }
-
-    return ok(records.filter((record) => existingIdSet.has(record.id)));
+    const found = await this.tableRecordQueryRepository.find(
+      context,
+      table,
+      RecordByIdsSpec.create(recordIds),
+      { includeTotal: false, mode: 'stored', idsOnly: true }
+    );
+    if (found.isErr()) return err(found.error);
+    const existingIds = new Set(found.value.records.map(({ id }) => id));
+    return ok(records.flatMap(({ id }) => (existingIds.has(id) ? [] : [id])));
   }
 
   private compactFieldRestoreRecords(

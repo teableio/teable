@@ -1,5 +1,6 @@
 import {
   domainError,
+  type DateField,
   NumberField,
   type ILogger,
   isDomainError,
@@ -66,7 +67,10 @@ import type { Expression, Kysely, QueryResult, RawBuilder, SqlBool } from 'kysel
 import { err, ok, safeTry } from 'neverthrow';
 import type { Result } from 'neverthrow';
 
-import { textToNumberSql } from '../../schema/visitors/FieldTypeConversionVisitor';
+import {
+  buildTextDateConversionSql,
+  textToNumberSql,
+} from '../../schema/visitors/FieldTypeConversionVisitor';
 import { getPostgresTransaction } from '../../shared/db';
 import { extractUndefinedColumnError } from '../../shared/errors';
 import { isUserCellField, normalizeStoredUserAvatarUrls } from '../../shared/userAvatarUrl';
@@ -590,7 +594,7 @@ export class PostgresTableRecordQueryRepository
       const target = options?.conversionTarget;
       const [metric] = aggregation.fields;
       if (
-        target instanceof NumberField &&
+        (target instanceof NumberField || target?.type().equals(FieldType.date())) &&
         aggregation.fields.length === 1 &&
         !aggregation.groupBy.length &&
         metric?.statisticFunc === 'filled' &&
@@ -601,14 +605,14 @@ export class PostgresTableRecordQueryRepository
         if (source?.equals(FieldType.singleLineText()) || source?.equals(FieldType.longText())) {
           // Group after scope and masks, so each distinct input is parsed only once.
           const column = sql.ref(`a.${fieldColumns.get(id)!}`);
-          const converted = textToNumberSql(
-            'original',
-            target.formatting(),
-            this.typeValidationStrategy
-          );
+          const strategy = this.typeValidationStrategy;
+          const invalid =
+            target instanceof NumberField
+              ? sql`(${sql.raw(textToNumberSql('original', target.formatting(), strategy))}) IS NULL`
+              : sql`NOT (${sql.raw(buildTextDateConversionSql('original', (target as DateField).formatting(), 'validate', strategy))})`;
           const compiled = sql<{ filled: string; cleared: string }>`
             SELECT coalesce(sum(n), 0) AS filled,
-              coalesce(sum(n) FILTER (WHERE original <> '' AND (${sql.raw(converted)}) IS NULL), 0) AS cleared
+              coalesce(sum(n) FILTER (WHERE original <> '' AND ${invalid}), 0) AS cleared
             FROM (
               SELECT ${column}::text AS original, count(*) AS n
               FROM (${scopedQuery}) AS a WHERE ${column} IS NOT NULL GROUP BY 1

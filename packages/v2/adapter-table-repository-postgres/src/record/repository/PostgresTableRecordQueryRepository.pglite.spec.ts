@@ -2,6 +2,7 @@
 import { PGlite } from '@electric-sql/pglite';
 import {
   ActorId,
+  createDateField,
   NumberField,
   BaseId,
   CellValueMultiplicity,
@@ -1871,6 +1872,120 @@ describe('PostgresTableRecordQueryRepository projection (pglite)', () => {
   });
 
   it.each([
+    [100, false],
+    [18_000, false],
+    [100, true],
+    [18_000, true],
+  ] as const)(
+    'counts %i invalid date values among 20,000 inputs (distinct timestamps: %s)',
+    async (invalid, distinct) => {
+      const { repository, context, table, nameFieldId, fullTableName } =
+        await setupRepositoryFixture({
+          db,
+          createdSchemas,
+          seed: `loss-date-${distinct}-${invalid}`,
+          rows: [],
+        });
+      await sql`INSERT INTO ${sql.table(fullTableName)} (__id, __version, col_name)
+      SELECT 'rec' || lpad(i::text, 16, '0'), 1,
+        CASE WHEN i > ${20_000 - invalid} THEN '02/30/2026' ELSE '01/01/2026' END ||
+        CASE WHEN ${distinct} THEN to_char(i * interval '1 second', ' HH24:MI:SS') ELSE '' END
+      FROM generate_series(1, 20000) i`.execute(db);
+      const target = createDateField({
+        id: nameFieldId,
+        name: FieldName.create('Converted')._unsafeUnwrap(),
+      })._unsafeUnwrap();
+      const aggregation = table
+        .createRecordAggregation({
+          viewId: table.defaultView()._unsafeUnwrap().id().toString(),
+          fields: [{ fieldId: nameFieldId.toString(), statisticFunc: 'filled' }],
+          groupBy: [],
+        })
+        ._unsafeUnwrap();
+      const result = await repository.aggregate(context, table, aggregation, undefined, {
+        conversionTarget: target,
+      });
+      expect(result._unsafeUnwrap()).toMatchObject([{ value: 20_000, clearedCellCount: invalid }]);
+    }
+  );
+
+  it.each([TimeFormatting.None, TimeFormatting.Hour24, TimeFormatting.Hour12])(
+    'previews day-first dates independently of %s clock display',
+    async (time) => {
+      const { repository, context, table, nameFieldId } = await setupRepositoryFixture({
+        db,
+        createdSchemas,
+        seed: `preview-clock-${time.replace(/[^a-z]/gi, '')}`,
+        rows: [
+          '03/04/2026',
+          '03/04/2026 14:30',
+          '03/04/2026 2:30 PM',
+          '03/20/2026 14:30',
+          '03/20/2026 2:30 PM',
+          '03/04/2026 14:30:60',
+          '2026-04-03 24:00',
+          '2026-04-03T24:00:00Z',
+          '2026-04-03T24:00:00+08:00',
+          '2026-04-04 00:00',
+          '03/04/2026 24:00',
+          '2026-04-03T24:00:00.000Z',
+          '2026-04-03 24:01',
+          '2026-04-03T24:00:01Z',
+          '2026-04-03T24:00:00.001Z',
+          '2026-04-03 23:59:60',
+        ].map((name) => ({ name, age: 10 })),
+      });
+      const target = createDateField({
+        id: nameFieldId,
+        name: FieldName.create('Converted')._unsafeUnwrap(),
+        formatting: DateTimeFormatting.create({
+          date: DateFormattingPreset.European,
+          time,
+          timeZone: 'Asia/Shanghai',
+        })._unsafeUnwrap(),
+      })._unsafeUnwrap();
+      const aggregation = table
+        .createRecordAggregation({
+          viewId: table.defaultView()._unsafeUnwrap().id().toString(),
+          fields: [{ fieldId: nameFieldId.toString(), statisticFunc: 'filled' }],
+          groupBy: [],
+        })
+        ._unsafeUnwrap();
+      const result = await repository.aggregate(context, table, aggregation, undefined, {
+        conversionTarget: target,
+      });
+      expect(result._unsafeUnwrap()).toMatchObject([{ value: 16, clearedCellCount: 7 }]);
+    }
+  );
+
+  it('counts only populated text lost when converting to date', async () => {
+    const { repository, context, table, nameFieldId } = await setupRepositoryFixture({
+      db,
+      createdSchemas,
+      seed: 'preview-date',
+      rows: ['03/20/2026', 'Dec 1, 2026', '20 Dec 2026', '02/30/2026', ''].map((name) => ({
+        name,
+        age: 10,
+      })),
+    });
+    const target = createDateField({
+      id: nameFieldId,
+      name: FieldName.create('Converted')._unsafeUnwrap(),
+    })._unsafeUnwrap();
+    const aggregation = table
+      .createRecordAggregation({
+        viewId: table.defaultView()._unsafeUnwrap().id().toString(),
+        fields: [{ fieldId: nameFieldId.toString(), statisticFunc: 'filled' }],
+        groupBy: [],
+      })
+      ._unsafeUnwrap();
+    const result = await repository.aggregate(context, table, aggregation, undefined, {
+      conversionTarget: target,
+    });
+    expect(result._unsafeUnwrap()).toMatchObject([{ value: 5, clearedCellCount: 1 }]);
+  });
+
+  it.each([
     { shape: 'repeated', invalid: 100 },
     { shape: 'repeated', invalid: 18_000 },
     { shape: 'distinct', invalid: 100 },
@@ -1952,7 +2067,6 @@ describe('PostgresTableRecordQueryRepository projection (pglite)', () => {
       ]);
     }
   );
-
   it('buckets date groups at the field formatting granularity in its time zone', async () => {
     const fixture = await setupRepositoryFixture({
       db,

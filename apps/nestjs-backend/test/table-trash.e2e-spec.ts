@@ -56,6 +56,7 @@ import {
   getRecord,
   getRecords,
   createField,
+  updateField,
   createBase,
   deleteBase,
   deleteField,
@@ -1065,6 +1066,86 @@ describe('Trash (e2e)', () => {
       60_000
     );
   });
+
+  it.each(['lookup', 'rollup'])(
+    'T16527 restores a self-link with a %s through its reciprocal field',
+    async (kind) => {
+      const base = await createBase({ spaceId: globalThis.testConfig.spaceId, name: 'Self-link' });
+      try {
+        const table = await createTable(base.id, {
+          name: 'Tasks',
+          fields: [
+            { name: 'Task', type: FieldType.SingleLineText },
+            { name: 'Points', type: FieldType.Number },
+          ],
+          records: [
+            { fields: { Task: 'Parent', Points: 7 } },
+            { fields: { Task: 'Child', Points: 2 } },
+          ],
+        });
+        const { id: tableId } = table;
+        const [parent, child] = table.records;
+        const children = await createField(tableId, {
+          name: 'Children',
+          type: FieldType.Link,
+          options: { relationship: Relationship.ManyMany, foreignTableId: tableId },
+        });
+        const parentId = (children.options as ILinkFieldOptions).symmetricFieldId!;
+        await updateField(tableId, parentId, { name: 'Parent' });
+        const lookupOptions = {
+          foreignTableId: tableId,
+          linkFieldId: parentId,
+          lookupFieldId: table.fields[1].id,
+        };
+        const computed = await createField(
+          tableId,
+          kind === 'lookup'
+            ? { name: 'Tasks', type: FieldType.Number, isLookup: true, lookupOptions }
+            : {
+                name: 'Tasks',
+                type: FieldType.Rollup,
+                lookupOptions,
+                options: { expression: 'sum({values})' },
+              }
+        );
+        await updateRecords(tableId, {
+          fieldKeyType: FieldKeyType.Id,
+          records: [{ id: parent.id, fields: { [children.id]: [{ id: child.id }] } }],
+        });
+
+        const deleted = await deleteFields(tableId, [children.id, computed.id]);
+        expect(deleted.headers['x-teable-v2']).toBe('true');
+        const [{ id: trashId }] = (await waitForTableTrashItems(tableId)).data.trashItems;
+        const remaining = (await getFields(tableId)).map((field) => field.id);
+        for (const id of [children.id, parentId, computed.id]) expect(remaining).not.toContain(id);
+
+        expect((await restoreTrash(trashId, tableId)).status).toBe(201);
+        const fields = await getFields(tableId);
+        expect(fields.find((field) => field.id === children.id)?.options).toMatchObject({
+          symmetricFieldId: parentId,
+        });
+        expect(fields.find((field) => field.id === parentId)).toMatchObject({
+          name: 'Parent',
+          options: { symmetricFieldId: children.id },
+        });
+        expect(fields.find((field) => field.id === computed.id)).toMatchObject({
+          name: 'Tasks',
+          lookupOptions,
+        });
+        await vi.waitFor(
+          async () => {
+            const record = await getRecord(tableId, child.id);
+            expect(record.fields[computed.id]).toEqual(kind === 'lookup' ? [7] : 7);
+          },
+          { timeout: 10_000, interval: 200 }
+        );
+        expect(await prisma.tableTrash.findUnique({ where: { id: trashId } })).toBeNull();
+      } finally {
+        await permanentDeleteBase(base.id);
+      }
+    },
+    30_000
+  );
 
   it('T16589 restores legacy computed field trash and replays only editable values', async () => {
     const base = await createBase({

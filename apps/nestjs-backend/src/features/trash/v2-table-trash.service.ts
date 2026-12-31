@@ -7,7 +7,10 @@ import {
   v2DataDbTokens,
   v2MetaDbTokens,
 } from '@teable/v2-adapter-db-postgres-pg';
-import { deleteAttachmentTableRefsByRecordIds } from '@teable/v2-adapter-table-repository-postgres';
+import {
+  deleteAttachmentTableRefsByRecordIds,
+  NodeFileSpool,
+} from '@teable/v2-adapter-table-repository-postgres';
 import {
   FIELD_TRASH_VALUES_PAGE_SIZE,
   ProjectionHandler,
@@ -23,6 +26,7 @@ import {
   type DomainError,
   type FieldTrashIdentity,
   type FieldTrashLaterDelete,
+  type FieldTrashRecordPages,
   type FieldTrashRecordValues,
   type FieldTrashRestored,
   type FieldTrashRestoreStep,
@@ -61,10 +65,13 @@ import {
   heldFieldTrashExpired,
   heldFieldTrashSeconds,
   mergeFieldTrashRecords,
+  readFieldTrashRecordPages,
   readFieldTrashRecords,
   readFieldTrashRecordValuePages,
   readFieldTrashRecordValues,
+  type IFieldTrashRecord,
   type IFieldTrashRecordDb,
+  type IFieldTrashRecordsSource,
   type IFieldTrashRecordValuesSource,
 } from './field-trash-record';
 import { V2RecordTrashService } from './v2-record-trash.service';
@@ -313,6 +320,17 @@ const inlineFieldTrashRecords = (snapshot: IStoredFieldTrashSnapshot) =>
       )
     : [];
 
+const recordsSourceOf = (
+  trashId: string,
+  { fields }: IStoredFieldTrashSnapshot
+): IFieldTrashRecordsSource => ({
+  trashId,
+  dateFieldIds: new Set(
+    storedFields(fields).flatMap((field) => (isDateField(field) ? field.id : []))
+  ),
+  hasLinks: storedFields(fields).some(({ type }) => type === FieldType.Link),
+});
+
 const fieldTrashNotFound = (trashId: string) =>
   domainError.notFound({
     message: `The table trash ${trashId} not found`,
@@ -377,6 +395,8 @@ const lastOf = (trashIds: RawBuilder<unknown>) => sql<string | null>`${trashIds}
 const fieldDefinitions = sql<unknown>`snapshot::json -> 'fields'`;
 
 export class V2FieldTrashRepository implements IFieldTrashRepository {
+  private readonly logger = new Logger(V2FieldTrashRepository.name);
+
   constructor(
     private readonly db: Kysely<ITableTrashDataDb>,
     private readonly metaDb: Kysely<V1TeableDatabase>,
@@ -515,8 +535,6 @@ export class V2FieldTrashRepository implements IFieldTrashRepository {
       // Enrich the parsed copy only. The original bytes identify the trash generation.
       await this.recoverRollupConfig(context, row, snapshot.fields);
 
-      const records = await this.readFieldTrashRecords(context, row.id, snapshot, snapshot.fields);
-
       return ok({
         trashId: row.id,
         tableId: row.table_id,
@@ -524,7 +542,7 @@ export class V2FieldTrashRepository implements IFieldTrashRepository {
         ...(resumeFields?.size ? { resumeFields } : {}),
         generation: row.generation,
         fields: snapshot.fields,
-        records,
+        ...(await this.recordsOf(context, row.id, snapshot, resumeFields !== undefined)),
       });
     } catch (error) {
       if (!(error instanceof SyntaxError)) throw error;
@@ -552,26 +570,71 @@ export class V2FieldTrashRepository implements IFieldTrashRepository {
     return invalid ? err(invalid) : ok(snapshotText(row.snapshot));
   }
 
-  private async readFieldTrashRecords(
+  /** The records of an entry, or how to copy them where they are apart from it. */
+  private async recordsOf(
     context: IExecutionContext,
     trashId: string,
     snapshot: IStoredFieldTrashSnapshot,
-    fields: ReadonlyArray<unknown>
-  ) {
+    isResumed: boolean
+  ): Promise<Pick<FieldTrashSnapshot, 'records' | 'copyRecords'>> {
     const inline = inlineFieldTrashRecords(snapshot);
-    if (snapshot.recordValues !== FIELD_TRASH_RECORD_TABLE) return inline;
-    const dateFieldIds = new Set(
-      fields.filter(isDateField).flatMap((field) => storedFieldId(field) ?? [])
-    );
-    return mergeFieldTrashRecords(
-      inline,
-      await readFieldTrashRecords(
-        resolvePostgresDbOrTx(this.db, context, 'data').withTables<IFieldTrashRecordDb>(),
-        trashId,
-        dateFieldIds,
-        storedFields(fields).some(({ type }) => type === FieldType.Link)
-      )
-    );
+    if (snapshot.recordValues !== FIELD_TRASH_RECORD_TABLE) return { records: inline };
+    const source = recordsSourceOf(trashId, snapshot);
+    if (!inline.length && !isResumed) {
+      return {
+        records: [],
+        copyRecords: (pageSize) => this.copyRecords(context, source, pageSize),
+      };
+    }
+    // Those of two places are put together in memory, and a failed restore goes on from there.
+    const db = resolvePostgresDbOrTx(this.db, context, 'data').withTables<IFieldTrashRecordDb>();
+    return { records: mergeFieldTrashRecords(inline, await readFieldTrashRecords(db, source)) };
+  }
+
+  /** To a temporary file, in one short transaction: writing them back takes many. */
+  private async copyRecords(
+    context: IExecutionContext,
+    source: IFieldTrashRecordsSource,
+    pageSize: number
+  ): Promise<Result<FieldTrashRecordPages, DomainError>> {
+    let file: NodeFileSpool<IFieldTrashRecord[]> | undefined;
+    const failed = (code: string, cause: unknown) => {
+      // Such as a full disk, which the user can do nothing about.
+      this.logger.error(`${code} ${source.trashId}: ${cause}`);
+      const message = 'The values of the field could not be copied out of the trash';
+      return err(domainError.infrastructure({ code, message, cause }));
+    };
+    const dispose = async () => {
+      // The restore is done or has failed for another reason by then.
+      await file
+        ?.dispose()
+        .catch((error) => this.logger.warn(`Leftover field trash copy: ${error}`));
+    };
+    try {
+      const copy = await NodeFileSpool.create<IFieldTrashRecord[]>('teable-field-trash-');
+      file = copy;
+      const db = resolvePostgresDbOrTx(this.db, context, 'data');
+      const read = async (trx: Kysely<ITableTrashDataDb>) => {
+        const records = trx.withTables<IFieldTrashRecordDb>();
+        for await (const page of readFieldTrashRecordPages(records, source, pageSize)) {
+          await copy.append(page);
+        }
+      };
+      await (db.isTransaction ? read(db) : db.transaction().execute(read));
+      return ok({
+        pages: async function* () {
+          try {
+            for await (const page of copy.read()) yield ok(page);
+          } catch (error) {
+            yield failed('restore_field_stream.read_failed', error);
+          }
+        },
+        dispose,
+      });
+    } catch (error) {
+      await dispose();
+      return failed('restore_field_stream.copy_failed', error);
+    }
   }
 
   async checkFieldTrashRecordValues(

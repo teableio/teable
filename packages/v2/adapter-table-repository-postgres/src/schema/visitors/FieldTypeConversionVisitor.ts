@@ -1,6 +1,6 @@
 import {
   AbstractFieldVisitor,
-  CellValueMultiplicity,
+  type CellValueMultiplicity,
   CellValueType,
   DateTimeFormatting,
   DEFAULT_TABLE_DATA_SAFETY_LIMITS,
@@ -10,8 +10,6 @@ import {
   ensureWithinTableDataSafetyLimit,
   generateUuid,
   tableDataSafetyLimitErrors,
-} from '@teable/v2-core';
-import {
   type FormulaField,
   type AttachmentField,
   type AutoNumberField,
@@ -187,76 +185,53 @@ const safeTimestampCastSql = (
   const isValidTimestamp = strategy.isValidForType(textSql, 'timestamptz');
   return `CASE WHEN ${isIsoDate} AND ${isValidTimestamp} THEN (${valueSql})::timestamptz ELSE NULL END`;
 };
-const DATE_ONLY_SQL_REGEX = '^[0-9]{4}-[0-9]{2}-[0-9]{2}$';
-const TIMEZONE_LESS_DATETIME_SQL_REGEX =
-  '^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]+)?)?$';
+// The display clock never changes the order of the date. Reject overflow before
+// PostgreSQL can normalize a value such as 23:59:60 into the following day.
+const minutes = ':[0-5][0-9](:[0-5][0-9])?';
+const endOfDay = '24:00(:00([.]0+)?)?';
+const optionalClock = ` (?:[01]?[0-9]|2[0-3])${minutes}| ${endOfDay}| (?:0?[1-9]|1[0-2])${minutes} [AaPp][Mm]`;
+const monthName =
+  '(jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|jun(e)?|jul(y)?|aug(ust)?|sep(t(ember)?)?|oct(ober)?|nov(ember)?|dec(ember)?)';
+const namedDate = `^(${monthName} [0-9]{1,2},?|[0-9]{1,2} ${monthName},?) [0-9]{4}(${optionalClock})?$`;
+const isoDate = '[0-9]{4}-[0-9]{2}-[0-9]{2}';
+const isoTime = `[T ](?:([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9]([.][0-9]+)?)?|${endOfDay})`;
+const zonedIso = `^${isoDate}${isoTime}([Zz]|[+-][0-9]{2}(:?[0-9]{2})?)$`;
 
-const FULL_DATE_PARTS: Record<string, { regex: string; year: number; month: number; day: number }> =
-  {
-    'M/D/YYYY': { regex: '^([0-9]{1,2})/([0-9]{1,2})/([0-9]{4})', year: 3, month: 1, day: 2 },
-    'D/M/YYYY': { regex: '^([0-9]{1,2})/([0-9]{1,2})/([0-9]{4})', year: 3, month: 2, day: 1 },
-    'DD/MM/YYYY': { regex: '^([0-9]{2})/([0-9]{2})/([0-9]{4})', year: 3, month: 2, day: 1 },
-    'YYYY/MM/DD': { regex: '^([0-9]{4})/([0-9]{1,2})/([0-9]{1,2})', year: 1, month: 2, day: 3 },
-    'YYYY-MM-DD': { regex: '^([0-9]{4})-([0-9]{2})-([0-9]{2})', year: 1, month: 2, day: 3 },
-  };
-
-const formattedFieldTimestampSql = (
-  textSql: string,
-  formatting: DateTimeFormatting
-): { matchSql: string; literalSql: string } | undefined => {
-  const parts = FULL_DATE_PARTS[formatting.date()];
-  if (!parts) return undefined;
-
-  const time = formatting.time();
-  let regex = parts.regex;
-  if (time === 'HH:mm') {
-    regex += ' ([0-9]{1,2}):([0-9]{2})';
-  } else if (time === 'hh:mm A') {
-    regex += ' ([0-9]{1,2}):([0-9]{2}) ([AaPp][Mm])';
-  } else if (time !== 'None') {
-    return undefined;
-  }
-  regex += '$';
-
-  const part = (index: number) => `(regexp_match(${textSql}, ${quoteLiteral(regex)}))[${index}]`;
-  const hourPart = time === 'HH:mm' || time === 'hh:mm A' ? part(4) : `'00'`;
-  const minutePart = time === 'HH:mm' || time === 'hh:mm A' ? part(5) : `'00'`;
-  const hourSql =
-    time === 'hh:mm A'
-      ? `lpad((CASE WHEN upper(${part(6)}) = 'PM' AND ${part(4)}::int < 12 THEN ${part(4)}::int + 12 WHEN upper(${part(6)}) = 'AM' AND ${part(4)}::int = 12 THEN 0 ELSE ${part(4)}::int END)::text, 2, '0')`
-      : `lpad(${hourPart}, 2, '0')`;
-  const hourIsValid = time === 'hh:mm A' ? `${part(4)}::int BETWEEN 1 AND 12` : 'TRUE';
-  return {
-    matchSql: `${textSql} ~ ${quoteLiteral(regex)} AND ${hourIsValid}`,
-    literalSql: `format('%s-%s-%s %s:%s:00', ${part(parts.year)}, lpad(${part(parts.month)}, 2, '0'), lpad(${part(parts.day)}, 2, '0'), ${hourSql}, lpad(${minutePart}, 2, '0'))`,
-  };
-};
-
-const textToFieldTimestampSql = (
+export const buildTextDateConversionSql = (
   valueSql: string,
   formatting: DateTimeFormatting,
+  mode: 'validate' | 'convert',
   strategy: IPgTypeValidationStrategy = DEFAULT_TYPE_VALIDATION_STRATEGY
 ): string => {
-  const textSql = `btrim(${asTextSql(valueSql)})`;
-  const rawTimeZone = formatting.timeZone().toString();
-  const timeZone = rawTimeZone.toLowerCase() === 'utc' ? 'UTC' : rawTimeZone;
-  const zoned = (literalSql: string) =>
-    `${literalSql}::timestamp AT TIME ZONE ${quoteLiteral(timeZone)}`;
-
-  const midnightSql = `(${textSql} || ' 00:00:00')`;
-  const isDateOnly = `${textSql} ~ ${quoteLiteral(DATE_ONLY_SQL_REGEX)}`;
-  const isValidMidnight = strategy.isValidForType(midnightSql, 'timestamp');
-
-  const tzLessLiteral = `(CASE WHEN ${textSql} ~ ':[0-9]{2}:[0-9]{2}' THEN replace(${textSql}, 'T', ' ') ELSE replace(${textSql}, 'T', ' ') || ':00' END)`;
-  const isTzLessDateTime = `${textSql} ~ ${quoteLiteral(TIMEZONE_LESS_DATETIME_SQL_REGEX)}`;
-  const isValidTzLess = strategy.isValidForType(tzLessLiteral, 'timestamp');
-
-  const formatted = formattedFieldTimestampSql(textSql, formatting);
-  const formattedBranch = formatted
-    ? `WHEN ${formatted.matchSql} AND ${strategy.isValidForType(formatted.literalSql, 'timestamp')} THEN ${zoned(formatted.literalSql)} `
-    : '';
-
-  return `CASE WHEN ${isDateOnly} AND ${isValidMidnight} THEN ${zoned(midnightSql)} WHEN ${isTzLessDateTime} AND ${isValidTzLess} THEN ${zoned(tzLessLiteral)} ${formattedBranch}ELSE ${safeTimestampCastSql(valueSql, strategy)} END`;
+  const text = `btrim(${asTextSql(valueSql)})`;
+  const zone = quoteLiteral(formatting.timeZone().toString());
+  const date = formatting.date();
+  const dayFirst = date === 'D/M/YYYY' || date === 'DD/MM/YYYY';
+  const part = date === 'DD/MM/YYYY' ? '[0-9]{2}' : '[0-9]{1,2}';
+  const slash = `^${part}/${part}/[0-9]{4}(${optionalClock})?$`;
+  // Split the matched input directly. Repeated regexp_match calls for each
+  // component were particularly expensive for high-cardinality previews.
+  const yearAndClock = `split_part(${text}, '/', 3)`;
+  const month = `split_part(${text}, '/', ${dayFirst ? 2 : 1})`;
+  const day = `split_part(${text}, '/', ${dayFirst ? 1 : 2})`;
+  const ordered = `(left(${yearAndClock}, 4) || '-' || ${month} || '-' || ${day} || substr(${yearAndClock}, 5))`;
+  const localIso = `^${isoDate}(${isoTime}${date === 'YYYY-MM-DD' ? `|${optionalClock}` : ''})?$`;
+  const yearFirst = `^[0-9]{4}/[0-9]{1,2}/[0-9]{1,2}(${optionalClock})?$`;
+  const checked = (literal: string, type: 'timestamp' | 'timestamptz' = 'timestamp') => {
+    const valid = strategy.isValidForType(literal, type);
+    if (mode === 'validate') return valid;
+    const cast =
+      type === 'timestamp'
+        ? `${literal}::timestamp AT TIME ZONE ${zone}`
+        : `${literal}::timestamptz`;
+    return `CASE WHEN ${valid} THEN ${cast} ELSE NULL END`;
+  };
+  return `CASE WHEN ${text} ~ ${quoteLiteral(slash)} THEN ${checked(ordered)}
+    WHEN ${text} ~ ${quoteLiteral(localIso)} THEN ${checked(text)}
+    WHEN ${text} ~ ${quoteLiteral(zonedIso)} THEN ${checked(text, 'timestamptz')}
+    ${date === 'YYYY/MM/DD' ? `WHEN ${text} ~ ${quoteLiteral(yearFirst)} THEN ${checked(text)}` : ''}
+    WHEN ${text} ~* ${quoteLiteral(namedDate)} THEN ${checked(text)}
+    ELSE ${mode === 'validate' ? 'FALSE' : 'NULL'} END`;
 };
 
 const dateToFormattedTextSql = (columnSql: string, formatting: DateTimeFormatting): string => {
@@ -2521,7 +2496,12 @@ class TextFieldConversionVisitor extends BaseFieldConversionVisitor {
     return ok([
       this.alterColumnTypeUsing(
         'timestamptz',
-        textToFieldTimestampSql(col, field.formatting(), this.params.typeValidationStrategy)
+        buildTextDateConversionSql(
+          col,
+          field.formatting(),
+          'convert',
+          this.params.typeValidationStrategy
+        )
       ),
     ]);
   }

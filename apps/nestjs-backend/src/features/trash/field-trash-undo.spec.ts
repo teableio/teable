@@ -3642,9 +3642,18 @@ describe.each([
       return { id: table.id().toString(), name: name!, size: size! };
     };
 
-    // Each creates its fields and returns those to delete, in that order. The last ones come
-    // back by an undo only: a restore from the trash creates its fields before the other half.
-    const fieldsThatNameEachOther: Array<[string, () => Promise<string[]>, 'undo'?]> = [
+    it('T16527 keeps the position and settings of the reciprocal column used by a rollup', async () => {
+      const link = await createLink();
+      const half = await otherHalfOf(link);
+      const total = await createRollup(half);
+      await showColumn(half, { order: 0.5, width: 320, hidden: true });
+      const before = await columnsOf(half);
+      await deleteFields([link, total]);
+      await restoreFromTrash();
+      expect(await columnsOf(half)).toEqual(before);
+    });
+    // Each creates its fields and returns those to delete, in that order.
+    const fieldsThatNameEachOther: Array<[string, () => Promise<string[]>]> = [
       [
         'a link whose picker shows its own other half',
         async () => {
@@ -3704,7 +3713,6 @@ describe.each([
           const link = await createLink();
           return [await createRollup(await otherHalfOf(link)), link];
         },
-        'undo',
       ],
       [
         'a formula over the other half of a link before that link',
@@ -3714,7 +3722,6 @@ describe.each([
           const formula = { type: 'formula', options: { expression: `{${half}} & "!"` } };
           return [await createField({ name: 'Formula', ...formula }), link];
         },
-        'undo',
       ],
       [
         'a sum where a rollup through the other half of a link has a value, the link and the rollup',
@@ -3723,17 +3730,14 @@ describe.each([
           const total = await createRollup(await otherHalfOf(link));
           return [await createSumWhere(total), link, total];
         },
-        'undo',
       ],
     ];
 
     it.each(
       valueStores.flatMap(([store, writes]) =>
-        fieldsThatNameEachOther.map(
-          ([what, create, only]) => [what, store, writes, create, only] as const
-        )
+        fieldsThatNameEachOther.map(([what, create]) => [what, store, writes, create] as const)
       )
-    )('brings back %s (values %s)', async (_what, _store, writes, create, only) => {
+    )('brings back %s (values %s)', async (_what, _store, writes, create) => {
       vi.stubEnv('TEABLE_FIELD_TRASH_RECORD_WRITES', writes);
       await edit({ [amount]: 7 });
       const fieldIds = await create();
@@ -3766,7 +3770,7 @@ describe.each([
         async () => expect(await undo()).toBe('done'),
       ];
       await deleteFields(fieldIds);
-      for (const bringBack of only ? ways.slice(0, 2) : ways) {
+      for (const bringBack of ways) {
         await bringBack();
         await runtime.processOutbox();
         expect(await state()).toEqual(before);
