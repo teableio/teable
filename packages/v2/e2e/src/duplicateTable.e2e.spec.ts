@@ -1,5 +1,12 @@
 /* eslint-disable @typescript-eslint/naming-convention */
-import { createBaseOkResponseSchema } from '@teable/v2-contract-http';
+import {
+  type IComputedUpdatePauseRegistry,
+  v2RecordRepositoryPostgresTokens,
+} from '@teable/v2-adapter-table-repository-postgres';
+import {
+  createBaseOkResponseSchema,
+  type IDuplicateTableResponseDataDto,
+} from '@teable/v2-contract-http';
 import { sql } from 'kysely';
 import { beforeAll, describe, expect, it } from 'vitest';
 
@@ -1406,6 +1413,260 @@ describe('[B07] duplicateTable (e2e)', () => {
           // best-effort cleanup for shared e2e context
         }
       }
+    }
+  });
+
+  it.each([
+    {
+      scenario: 'replacement',
+      expression: (pattern: string) => `REGEXP_REPLACE("abc", {${pattern}}, "x")`,
+      expected: { One: ['axc', 3], Two: ['axc', 3], Three: ['xbx', 3] },
+    },
+    {
+      scenario: 'oversized result',
+      expression: (pattern: string) => `REPT("x", IF({${pattern}} = "b", 3, 300000))`,
+      expected: { One: ['xxx', 3], Two: ['xxx', 3], Three: [null, 0] },
+    },
+  ])(
+    'T33228 computes copied formulas before and after CSV import work drains ($scenario)',
+    async ({ expression, expected }) => {
+      const nameId = createFieldId();
+      const patternId = createFieldId();
+      const formulaId = createFieldId();
+      const lengthId = createFieldId();
+      const source = await ctx.createTable({
+        baseId: ctx.baseId,
+        name: nextName('duplicate-csv'),
+        fields: [
+          { id: nameId, name: 'Name', type: 'singleLineText', isPrimary: true },
+          { id: patternId, name: 'Pattern', type: 'singleLineText' },
+          {
+            id: formulaId,
+            name: 'Result',
+            type: 'formula',
+            options: { expression: expression(patternId) },
+          },
+          {
+            id: lengthId,
+            name: 'Result length',
+            type: 'formula',
+            options: { expression: `IF({${formulaId}}, LEN({${formulaId}}), 0)` },
+          },
+        ],
+        views: [{ type: 'grid' }],
+      });
+      const cleanup = [source.id];
+      const duplicate = async () => {
+        const copy = await ctx.duplicateTable({
+          baseId: ctx.baseId,
+          tableId: source.id,
+          name: nextName('duplicate-csv-copy'),
+          includeRecords: true,
+        });
+        cleanup.push(copy.table.id);
+        return copy;
+      };
+      const readValues = async (tableId: string, name: string, formula: string, length: string) => {
+        const rows = await ctx.listRecordsWithoutDrain(tableId);
+        expect(rows).toHaveLength(3);
+        return Object.fromEntries(
+          rows.map(({ fields }) => [
+            fields[name],
+            [fields[formula] ?? null, fields[length] ?? null],
+          ])
+        );
+      };
+
+      const checkCopy = async ({ table, fieldIdMap }: IDuplicateTableResponseDataDto) => {
+        const values = await readValues(
+          table.id,
+          fieldIdMap[nameId],
+          fieldIdMap[formulaId],
+          fieldIdMap[lengthId]
+        );
+        expect(values).toEqual(expected);
+      };
+      try {
+        let earlyCopy: IDuplicateTableResponseDataDto;
+        // Hold only the source formula so a live worker cannot close the race window.
+        const registry = ctx.testContainer.container.resolve<IComputedUpdatePauseRegistry>(
+          v2RecordRepositoryPostgresTokens.computedUpdatePauseRegistry
+        );
+        const lease = (
+          await registry.pauseScope({ scopeType: 'field', scopeId: formulaId })
+        )._unsafeUnwrap();
+        try {
+          const imported = await ctx.importRecords({
+            tableId: source.id,
+            fileType: 'csv',
+            sourceColumnMap: { [nameId]: 0, [patternId]: 1 },
+            csvData: 'Name,Pattern\nOne,b\nTwo,b\nThree,[ac]',
+          });
+          expect(imported.totalImported).toBe(3);
+          const pending = await readValues(source.id, nameId, formulaId, lengthId);
+          expect(pending).toEqual({ One: [null, null], Two: [null, null], Three: [null, null] });
+          earlyCopy = await duplicate();
+          await checkCopy(earlyCopy);
+        } finally {
+          expect((await registry.releaseLease({ leaseId: lease.id }))._unsafeUnwrap()).toBe(true);
+        }
+        await ctx.drainOutbox();
+        expect(await readValues(source.id, nameId, formulaId, lengthId)).toEqual(expected);
+        await checkCopy(earlyCopy);
+        await checkCopy(await duplicate());
+      } finally {
+        for (const tableId of cleanup.reverse()) await ctx.deleteTable(tableId);
+      }
+    }
+  );
+
+  it('T33228 computes pending lookup and rollup inputs before copied formulas', async () => {
+    const productId = createFieldId();
+    const quantityId = createFieldId();
+    const nameId = createFieldId();
+    const linkId = createFieldId();
+    const lookupId = createFieldId();
+    const totalId = createFieldId();
+    const doubleId = createFieldId();
+    const labelId = createFieldId();
+    const productNameId = createFieldId();
+    const products = await ctx.createTable({
+      baseId: ctx.baseId,
+      name: nextName('duplicate-products'),
+      fields: [
+        { id: productId, name: 'Product', type: 'singleLineText', isPrimary: true },
+        {
+          id: quantityId,
+          name: 'Quantity',
+          type: 'number',
+          options: { formatting: { type: 'decimal', precision: 0 } },
+        },
+      ],
+    });
+    const cleanup = [products.id];
+    try {
+      await ctx.createRecords(products.id, [
+        { fields: { [productId]: 'Apple', [quantityId]: 7 } },
+        { fields: { [productId]: 'Pie', [quantityId]: 8 } },
+      ]);
+      const config = {
+        linkFieldId: linkId,
+        foreignTableId: products.id,
+        lookupFieldId: quantityId,
+      };
+      const orders = await ctx.createTable({
+        baseId: ctx.baseId,
+        name: nextName('duplicate-orders'),
+        fields: [
+          { id: nameId, name: 'Order', type: 'singleLineText', isPrimary: true },
+          {
+            id: linkId,
+            name: 'Product',
+            type: 'link',
+            options: {
+              relationship: 'manyMany',
+              foreignTableId: products.id,
+              lookupFieldId: productId,
+              isOneWay: true,
+            },
+          },
+          { id: lookupId, name: 'Qty', type: 'lookup', options: config },
+          {
+            id: productNameId,
+            name: 'Product name',
+            type: 'lookup',
+            options: { ...config, lookupFieldId: productId },
+          },
+          {
+            id: totalId,
+            name: 'Total',
+            type: 'rollup',
+            options: { expression: 'sum({values})' },
+            config,
+          },
+          {
+            id: doubleId,
+            name: 'Double',
+            type: 'formula',
+            options: { expression: `{${totalId}}*2` },
+          },
+          {
+            id: labelId,
+            name: 'Label',
+            type: 'formula',
+            options: { expression: `{${lookupId}}&"!"` },
+          },
+        ],
+        views: [{ type: 'grid' }],
+      });
+      cleanup.push(orders.id);
+      await ctx.drainOutbox();
+      const read = async (tableId: string, ids?: Record<string, string>) => {
+        const rows = await ctx.listRecordsWithoutDrain(tableId);
+        expect(rows).toHaveLength(3);
+        return Object.fromEntries(
+          rows.map(({ fields }) => {
+            const get = (id: string) => fields[ids?.[id] ?? id] ?? null;
+            const qty = get(lookupId);
+            const product = get(productNameId);
+            return [
+              get(nameId),
+              [
+                Array.isArray(qty) ? qty : [qty],
+                get(totalId),
+                get(doubleId),
+                get(labelId),
+                Array.isArray(product) ? product : [product],
+              ],
+            ];
+          })
+        );
+      };
+      const expected = {
+        One: [[7], 7, 14, '7!', ['Apple']],
+        Two: [[8], 8, 16, '8!', ['Pie']],
+        Three: [[7], 7, 14, '7!', ['Apple']],
+      };
+      const duplicate = async () => {
+        const copy = await ctx.duplicateTable({
+          baseId: ctx.baseId,
+          tableId: orders.id,
+          name: nextName('duplicate-orders-copy'),
+          includeRecords: true,
+        });
+        cleanup.push(copy.table.id);
+        return copy;
+      };
+      const registry = ctx.testContainer.container.resolve<IComputedUpdatePauseRegistry>(
+        v2RecordRepositoryPostgresTokens.computedUpdatePauseRegistry
+      );
+      const lease = (
+        await registry.pauseScope({ scopeType: 'table', scopeId: orders.id })
+      )._unsafeUnwrap();
+      let earlyCopy: IDuplicateTableResponseDataDto;
+      try {
+        const imported = await ctx.importRecords({
+          tableId: orders.id,
+          fileType: 'csv',
+          sourceColumnMap: { [nameId]: 0, [linkId]: 1 },
+          csvData: 'Order,Product\nOne,Apple\nTwo,Pie\nThree,Apple',
+          options: { typecast: true },
+        });
+        expect(imported.totalImported).toBe(3);
+        const pending = await ctx.listRecordsWithoutDrain(orders.id);
+        expect(pending.map(({ fields }) => fields[totalId] ?? null)).toEqual([null, null, null]);
+        earlyCopy = await duplicate();
+        expect(await read(earlyCopy.table.id, earlyCopy.fieldIdMap)).toEqual(expected);
+      } finally {
+        expect((await registry.releaseLease({ leaseId: lease.id }))._unsafeUnwrap()).toBe(true);
+      }
+      await ctx.drainOutbox();
+      expect(await read(earlyCopy.table.id, earlyCopy.fieldIdMap)).toEqual(expected);
+      expect(await read(orders.id)).toEqual(expected);
+      const lateCopy = await duplicate();
+      expect(await read(lateCopy.table.id, lateCopy.fieldIdMap)).toEqual(expected);
+    } finally {
+      for (const tableId of cleanup.reverse()) await ctx.deleteTable(tableId);
     }
   });
 

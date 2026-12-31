@@ -356,7 +356,7 @@ describe('GlobalExceptionFilter', () => {
     expect(activeSpan.setStatus).not.toHaveBeenCalled();
   });
 
-  it('does not error-log a localized 400, but still logs other localized statuses', () => {
+  it('does not error-log a localized 400 or 404, but still logs other localized statuses', () => {
     const loggerError = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
     const filter = new GlobalExceptionFilter(configService as never);
     const localization = { i18nKey: 'httpErrors.auth.emailOrPasswordIncorrect' as const };
@@ -365,6 +365,10 @@ describe('GlobalExceptionFilter', () => {
       new CustomHttpException('Email or password is incorrect', HttpErrorCode.VALIDATION_ERROR, {
         localization,
       }),
+      host as never
+    );
+    filter.catch(
+      new CustomHttpException('Comment not found', HttpErrorCode.NOT_FOUND, { localization }),
       host as never
     );
     expect(loggerError).not.toHaveBeenCalled();

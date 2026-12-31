@@ -286,20 +286,24 @@ const turnedRound = (
   half: IStoredField,
   records: ReadonlyArray<{ recordId: string; value: unknown }>
 ) => {
-  const links = new Map<string, Array<{ id: string }>>();
+  type Link = { id: string; __linkOrder?: number };
+  const links = new Map<string, Link[]>();
   for (const { recordId, value } of records) {
-    for (const { id } of castArray(value as { id: string } | Array<{ id: string }>)) {
+    for (const { id, __linkOrder: order } of castArray(value as Link | Link[])) {
+      const item = order == null ? { id: recordId } : { id: recordId, __linkOrder: order };
       const linked = links.get(id);
-      if (linked) linked.push({ id: recordId });
-      else links.set(id, [{ id: recordId }]);
+      if (linked) linked.push(item);
+      else links.set(id, [item]);
     }
   }
   const relationship = relationshipFrom(half);
   const isMultiple = relationship !== undefined && isMultiValueLink(relationship);
-  return [...links].map(([recordId, linked]) => ({
-    recordId,
-    value: isMultiple ? linked : linked[0],
-  }));
+  return [...links].map(([recordId, linked]) => {
+    if (isMultiple && linked.some((item) => item.__linkOrder != null)) {
+      linked.sort((a, b) => (a.__linkOrder ?? Infinity) - (b.__linkOrder ?? Infinity));
+    }
+    return { recordId, value: isMultiple ? linked : linked[0] };
+  });
 };
 
 const parseSnapshot = (stored: string | object): Result<IStoredFieldTrashSnapshot, DomainError> => {

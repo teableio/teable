@@ -5,6 +5,7 @@ import type { IFieldRo, ILinkFieldOptions } from '@teable/core';
 import {
   FieldKeyType,
   FieldType,
+  NumberFormattingType,
   Relationship,
   ViewType,
   generateOperationId,
@@ -891,6 +892,129 @@ describe('Trash (e2e)', () => {
     });
   });
 
+  it.each([FieldType.SingleLineText, FieldType.Date])(
+    'T16508 restores a batch after number to %s and preserves compatible formatting',
+    async (type) => {
+      const base = await createBase({
+        spaceId: globalThis.testConfig.spaceId,
+        name: 'Field restore',
+      });
+      try {
+        const source = await createTable(base.id, {
+          name: 'Items',
+          fields: [
+            { name: 'Name', type: FieldType.SingleLineText },
+            { name: 'Value', type: FieldType.Number },
+          ],
+          records: [{ fields: { Name: 'one', Value: 42 } }],
+        });
+        const host = await createTable(base.id, {
+          name: 'Summary',
+          fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+          records: [{ fields: { Name: 'summary' } }],
+        });
+        const link = await createField(host.id, {
+          type: FieldType.Link,
+          options: { relationship: Relationship.ManyMany, foreignTableId: source.id },
+        });
+        await updateRecords(host.id, {
+          fieldKeyType: FieldKeyType.Id,
+          records: [
+            { id: host.records[0].id, fields: { [link.id]: [{ id: source.records[0].id }] } },
+          ],
+        });
+        const target = { foreignTableId: source.id, lookupFieldId: source.fields[1].id };
+        const lookupOptions = { ...target, linkFieldId: link.id };
+        const lookup = await createField(host.id, {
+          type: FieldType.Number,
+          isLookup: true,
+          lookupOptions,
+        });
+        const expression = 'max({values})';
+        const max = await createField(host.id, {
+          type: FieldType.Rollup,
+          lookupOptions,
+          options: { expression },
+        });
+        const conditional = await createField(host.id, {
+          type: FieldType.ConditionalRollup,
+          options: {
+            ...target,
+            expression,
+            filter: {
+              conjunction: 'and',
+              filterSet: [{ fieldId: source.fields[0].id, operator: 'is', value: 'one' }],
+            },
+          },
+        });
+        const shown = await createField(source.id, {
+          type: FieldType.Formula,
+          options: { expression: '{' + target.lookupFieldId + '}' },
+        });
+        const fixed = await createField(source.id, {
+          type: FieldType.Formula,
+          options: {
+            expression: '42',
+            formatting: { type: NumberFormattingType.Decimal, precision: 4 },
+          },
+        });
+        await deleteFields(host.id, [lookup.id, max.id, conditional.id]);
+        await deleteFields(source.id, [shown.id, fixed.id]);
+        const hostTrash = (await waitForTableTrashItems(host.id)).data.trashItems[0].id;
+        const sourceTrash = (await waitForTableTrashItems(source.id)).data.trashItems[0].id;
+        await convertField(source.id, target.lookupFieldId, { type });
+        const expected = type === FieldType.Date ? '2025-03-04T00:00:00.000Z' : 'converted';
+        await updateRecords(source.id, {
+          fieldKeyType: FieldKeyType.Id,
+          records: [{ id: source.records[0].id, fields: { [target.lookupFieldId]: expected } }],
+        });
+        await restoreTrash(sourceTrash, source.id);
+        if (type === FieldType.Date) {
+          const response = await fetch(
+            axios.getUri({
+              url: urlBuilder('/trash/restore-field/{trashId}/stream', { trashId: hostTrash }),
+              params: { tableId: host.id },
+            }),
+            { method: 'POST', headers: { Accept: 'text/event-stream', Cookie: cookie } }
+          );
+          expect(response.status).toBe(201);
+          const events = await readRestoreTrashStream(response);
+          expect(events.some((event) => event.id === 'error')).toBe(false);
+          expect(events.at(-1)).toMatchObject({ id: 'done' });
+        } else {
+          await restoreTrash(hostTrash, host.id);
+        }
+        const fields = await getFields(host.id);
+        expect(fields.find((field) => field.id === conditional.id)?.hasError).toBe(true);
+        const restoredMax = fields.find((field) => field.id === max.id)!;
+        expect(Boolean(restoredMax.hasError)).toBe(type === FieldType.SingleLineText);
+        const restoredLookup = fields.find((field) => field.id === lookup.id)!;
+        expect(restoredLookup.type).toBe(type);
+        if (type === FieldType.Date) {
+          expect(restoredLookup.options).toMatchObject({
+            formatting: { date: expect.any(String) },
+          });
+          expect(restoredMax.cellValueType).toBe('dateTime');
+        }
+        expect(
+          (await getFields(source.id)).find((field) => field.id === fixed.id)?.options
+        ).toMatchObject({ formatting: { type: 'decimal', precision: 4 } });
+        await vi.waitFor(
+          async () => {
+            expect((await getRecord(source.id, source.records[0].id)).fields[shown.id]).toBe(
+              expected
+            );
+            const summary = await getRecord(host.id, host.records[0].id);
+            expect(summary.fields[lookup.id]).toEqual([expected]);
+            if (type === FieldType.Date) expect(summary.fields[max.id]).toBe(expected);
+          },
+          { timeout: 10_000, interval: 200 }
+        );
+      } finally {
+        await deleteBase(base.id);
+      }
+    }
+  );
   describe('Restoring rollup field trash', () => {
     const prepareLegacyRollupTrash = async (
       tableId: string,

@@ -26,6 +26,7 @@ import type {
   Table,
   TableId,
   SetLinkValueSpec,
+  UpdateManyStreamOptions,
 } from '@teable/v2-core';
 import { sql, type Kysely } from 'kysely';
 import { err, safeTry } from 'neverthrow';
@@ -86,6 +87,7 @@ export interface RecordUpdateBuilderContext {
   fillLinkTitleForeignTables?: ReadonlyMap<string, Table>;
   assumeEmptyLinkState?: boolean;
   restoreLinkCells?: boolean;
+  snapshotLinkOrder?: UpdateManyStreamOptions['snapshotLinkOrder'];
   /** Take ROW SHARE on the source table before reading old host-side link FKs. */
   lockSourceTable?: boolean;
 }

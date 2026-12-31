@@ -22,6 +22,7 @@ import {
   v2CoreTokens,
 } from '@teable/v2-core';
 import type {
+  BaseId,
   DomainError,
   IExecutionContext,
   ILogger,
@@ -260,6 +261,7 @@ export type RecordChangeData = {
  * Change data for a single computed update step.
  */
 export type StepChangeData = {
+  baseId: BaseId;
   tableId: string;
   recordChanges: ReadonlyArray<RecordChangeData>;
 };
@@ -755,7 +757,10 @@ export class ComputedFieldUpdater {
       return ok({ changesByStep: [] });
     }
 
-    const effectivePlan = optimizeSameTableBatches(plan);
+    const isolate = options?.isolateOversizedComputedCells ?? false;
+    const inTransaction = 'isTransaction' in executeDb && executeDb.isTransaction === true;
+    const effectivePlan = isolate && !inTransaction ? plan : optimizeSameTableBatches(plan);
+    const canReplay = isolate && effectivePlan !== plan;
 
     const resolvedRun =
       run ??
@@ -922,12 +927,12 @@ export class ComputedFieldUpdater {
           });
 
           currentPhase = 'execute_prepared_steps';
-          const rollbackOnExceed =
-            (((options?.maxDirtyRecords ?? 0) > 0 && options?.dirtyBudgetMode !== 'partial') ||
-              (options?.maxStatements ?? 0) > 0) &&
-            'isTransaction' in prepared.db &&
-            prepared.db.isTransaction === true;
-          if ((options?.maxStatements ?? 0) > 0 && !rollbackOnExceed) {
+          const useSavepoint =
+            canReplay ||
+            (inTransaction &&
+              (((options?.maxDirtyRecords ?? 0) > 0 && options?.dirtyBudgetMode !== 'partial') ||
+                (options?.maxStatements ?? 0) > 0));
+          if ((options?.maxStatements ?? 0) > 0 && !inTransaction) {
             return err(
               domainError.infrastructure({
                 message: 'Statement-budgeted computation requires a transaction',
@@ -935,30 +940,54 @@ export class ComputedFieldUpdater {
             );
           }
           const abortSavepoint = 'computed_abort_prepared_steps';
-          if (rollbackOnExceed) {
+          if (useSavepoint) {
             await sql.raw(`SAVEPOINT ${abortSavepoint}`).execute(prepared.db);
           }
           const rollbackAbortSavepoint = async () => {
-            if (!rollbackOnExceed) return;
+            if (!useSavepoint) return;
             await sql.raw(`ROLLBACK TO SAVEPOINT ${abortSavepoint}`).execute(prepared.db);
             await sql.raw(`RELEASE SAVEPOINT ${abortSavepoint}`).execute(prepared.db);
           };
-          const stepsOutcome = await this.executePreparedSteps(
-            effectivePlan,
-            context,
-            prepared,
-            effectivePlan.steps,
-            resolvedRun,
-            collectChanges,
-            {
-              wait: options?.lockWait,
-              waitTimeoutMs: options?.lockWaitTimeoutMs,
-              logContext: toRunLogContext(resolvedRun),
-            },
-            options?.isolateOversizedComputedCells ?? false,
-            options?.maxStatements,
-            options?.measureCost
-          );
+          // Rolling back writes does not refund the statements already executed.
+          const statementBudget = { max: options?.maxStatements ?? 0, used: 0 };
+          const executeSteps = (stage: ComputedUpdatePlan) =>
+            this.executePreparedSteps(
+              stage,
+              context,
+              prepared,
+              stage.steps,
+              resolvedRun,
+              collectChanges,
+              {
+                wait: options?.lockWait,
+                waitTimeoutMs: options?.lockWaitTimeoutMs,
+                logContext: toRunLogContext(resolvedRun),
+              },
+              isolate,
+              statementBudget,
+              options?.measureCost
+            );
+          let stepsOutcome = await executeSteps(effectivePlan);
+          // A collapsed UPDATE computed consumers before the intermediate cell was
+          // reverted. A same-record stage has no continuation to correct them. Discard
+          // its writes and events, then validate each original level before the next.
+          if (
+            canReplay &&
+            stepsOutcome.isOk() &&
+            stepsOutcome.value.dirtyBudget?.status !== 'exceeded' &&
+            stepsOutcome.value.rejectedCells?.some(({ fieldId }) =>
+              plan.sameTableBatches.some((batch) =>
+                batch.steps.some(
+                  (step) =>
+                    step.level < batch.maxLevel &&
+                    step.fieldIds.some((id) => id.toString() === fieldId)
+                )
+              )
+            )
+          ) {
+            await sql.raw(`ROLLBACK TO SAVEPOINT ${abortSavepoint}`).execute(prepared.db);
+            stepsOutcome = await executeSteps(plan);
+          }
           if (stepsOutcome.isErr()) {
             await rollbackAbortSavepoint();
             return err(stepsOutcome.error);
@@ -979,7 +1008,7 @@ export class ComputedFieldUpdater {
               dirtyBudget: stepsResult.dirtyBudget,
             });
           }
-          if (rollbackOnExceed) {
+          if (useSavepoint) {
             try {
               await sql.raw(`RELEASE SAVEPOINT ${abortSavepoint}`).execute(prepared.db);
             } catch {
@@ -1872,7 +1901,7 @@ export class ComputedFieldUpdater {
     collectChanges: boolean = false,
     lockOptions?: ComputedUpdateLockOptions,
     isolateOversizedComputedCells: boolean = false,
-    maxStatements: number = 0,
+    statementBudget = { max: 0, used: 0 },
     measureCost = false
   ): Promise<Result<ExecutePreparedStepsResult, DomainError>> {
     if (steps.length === 0) return ok({ traceInfos: [], changesByStep: [] });
@@ -1902,7 +1931,6 @@ export class ComputedFieldUpdater {
     const blockedFields = new Map<string, ComputedActivityFieldError>(
       plan.terminalFieldErrors?.map((entry) => [entry.fieldId, entry]) ?? []
     );
-    const statementBudget = { max: maxStatements, used: 0 };
     let dependencyGraph:
       | { fieldTableIds: Map<string, string>; dependents: Map<string, Set<string>> }
       | undefined;
@@ -2225,6 +2253,7 @@ export class ComputedFieldUpdater {
         }
         if (result.recordChanges.length > 0) {
           changesByStep.push({
+            baseId: prepared.tableById.get(result.traceInfo.tableId)!.baseId(),
             tableId: result.traceInfo.tableId,
             recordChanges: result.recordChanges,
           });
@@ -3269,11 +3298,7 @@ export class ComputedFieldUpdater {
       });
     }
 
-    // Dependent fields computed in the same collapsed statement read the
-    // rejected value in-statement, so their stored values no longer match the
-    // reverted column. Re-dirty the affected records; the continuation stage
-    // (seeded with the rejected field ids) recomputes those dependents from
-    // the reverted stored value.
+    // Keep reverted rows dirty for subsequent levels and any cross-record continuation.
     const dirtyRows = [...new Set(rejections.map((rejection) => rejection.recordId))].map(
       (recordId) => ({
         [DIRTY_TABLE_ID_COL]: tableId,
@@ -4391,6 +4416,11 @@ const splitQualifiedName = (qualified: string): { schema: string; tableName: str
   };
 };
 
+// Both ends of a self-link share a table. On the reverse side, foreignKey is
+// __id and the source row's selfKey points to the target record.
+const hostsLinkForeignKey = (tableName: string, fkHostTableName: string, foreignKey: string) =>
+  fkHostTableName === tableName && foreignKey !== '__id';
+
 const resolveLinkPropagationJoinColumn = (
   linkField: LinkField,
   sourceTableName: string,
@@ -4405,8 +4435,7 @@ const resolveLinkPropagationJoinColumn = (
       const fkHostTableName = yield* linkField.fkHostTableNameString();
       const foreignKey = yield* linkField.foreignKeyNameString();
       const selfKey = yield* linkField.selfKeyNameString();
-      if (fkHostTableName === targetTableName) {
-        if (foreignKey === '__id') return ok(undefined);
+      if (hostsLinkForeignKey(targetTableName, fkHostTableName, foreignKey)) {
         const { schema, tableName } = splitQualifiedName(targetTableName);
         return ok({ schema, tableName, columnName: foreignKey });
       }
@@ -4486,7 +4515,7 @@ const resolveFieldStorageColumns = (
       // Probe only the location the generated SQL actually reads (`t.<fk>` on the host
       // table); stale metadata pointing elsewhere stays with the original SQL so a
       // healthy field is never skipped silently.
-      if (foreignKey !== '__id' && fkHostTableName === hostTableName) {
+      if (hostsLinkForeignKey(hostTableName, fkHostTableName, foreignKey)) {
         columns.push({ ...host, columnName: foreignKey });
       }
     }
@@ -4990,8 +5019,7 @@ const buildDirtySelectQuery = (
       const foreignKey = yield* linkField.foreignKeyNameString();
       const selfKey = yield* linkField.selfKeyNameString();
 
-      // Check if target table hosts the FK
-      if (fkHostTableName === targetTableName) {
+      if (hostsLinkForeignKey(targetTableName, fkHostTableName, foreignKey)) {
         // Normal case: FK is on target table
         const select = restrictDirtySourceRecords(
           db

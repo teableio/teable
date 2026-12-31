@@ -1,5 +1,4 @@
 import type {
-  BaseId,
   FieldId,
   TableId,
   DomainError,
@@ -9,12 +8,11 @@ import type {
   ILogger,
   IEventBus,
   ISameTxProjectionDispatcher,
+  RecordsBatchUpdated,
 } from '@teable/v2-core';
 import {
   v2CoreTokens,
   NoopSameTxProjectionDispatcher,
-  TableId as CoreTableId,
-  RecordsBatchUpdated,
   registerAfterCommit,
   withoutTransaction,
 } from '@teable/v2-core';
@@ -25,6 +23,7 @@ import type { Result } from 'neverthrow';
 
 import { v2RecordRepositoryPostgresTokens } from '../../di/tokens';
 import { planTargetFieldIds } from '../activity/resolveFieldTargets';
+import { buildComputedUpdateEvents } from '../buildComputedUpdateEvents';
 import {
   buildBeforeImageRecordsFromStepChanges,
   mergeBeforeImageRecords,
@@ -37,10 +36,7 @@ import type {
   PreparedDirtyState,
   StepChangeData,
 } from '../ComputedFieldUpdater';
-import {
-  canInsertEdgeChangeTargets,
-  collapseRecordChangesByRecordId,
-} from '../ComputedFieldUpdater';
+import { canInsertEdgeChangeTargets } from '../ComputedFieldUpdater';
 import { isComputedUpdateLockUnavailable } from '../ComputedUpdateLock';
 import type {
   ComputedSeedGroup,
@@ -599,7 +595,6 @@ export class HybridWithOutboxStrategy implements IUpdateStrategy {
       // Publish events for computed updates
       const events = buildComputedUpdateEvents(
         syncResult.value.changesByStep,
-        currentPlan.baseId,
         options?.orchestration
       );
       if (events.length > 0) {
@@ -1152,58 +1147,6 @@ const splitStepsByPolicy = (
   const asyncSteps = plan.steps.filter((step) => step.level > syncMaxLevel);
 
   return { syncSteps, asyncSteps, syncMaxLevel };
-};
-
-/**
- * Build RecordsBatchUpdated events from step change data.
- * Groups changes by tableId and creates one event per table.
- */
-const buildComputedUpdateEvents = (
-  changesByStep: ReadonlyArray<StepChangeData>,
-  baseId: BaseId,
-  orchestration?: IBatchMutationOrchestration
-): RecordsBatchUpdated[] => {
-  if (changesByStep.length === 0) return [];
-
-  // Group changes by tableId
-  const changesByTable = new Map<string, StepChangeData['recordChanges']>();
-  for (const stepChange of changesByStep) {
-    const existing = changesByTable.get(stepChange.tableId) ?? [];
-    changesByTable.set(stepChange.tableId, [...existing, ...stepChange.recordChanges]);
-  }
-
-  const events: RecordsBatchUpdated[] = [];
-
-  for (const [tableIdStr, recordChanges] of changesByTable) {
-    if (recordChanges.length === 0) continue;
-
-    const tableIdResult = CoreTableId.create(tableIdStr);
-    if (tableIdResult.isErr()) continue;
-
-    const updates = collapseRecordChangesByRecordId(recordChanges).map((change) => ({
-      recordId: change.recordId,
-      oldVersion: change.oldVersion,
-      newVersion: change.newVersion ?? change.oldVersion + 1,
-      changes: change.changes.map((fieldChange) => ({
-        fieldId: fieldChange.fieldId,
-        oldValue: fieldChange.oldValue,
-        newValue: fieldChange.newValue,
-      })),
-    }));
-    if (updates.length === 0) continue;
-
-    events.push(
-      RecordsBatchUpdated.create({
-        tableId: tableIdResult.value,
-        baseId,
-        updates,
-        source: 'computed',
-        orchestration,
-      })
-    );
-  }
-
-  return events;
 };
 
 const buildComputedUpdateEventLogContext = (events: ReadonlyArray<RecordsBatchUpdated>) => ({

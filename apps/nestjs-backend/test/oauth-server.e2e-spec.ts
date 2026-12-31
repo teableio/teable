@@ -5,9 +5,11 @@ import type { INestApplication } from '@nestjs/common';
 import { cliOAuthApp, HttpError, mcpOAuthScopes, teableNextCliOAuthApp } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
 import {
+  CREATE_ACCESS_TOKEN,
   CREATE_BASE,
   CREATE_SPACE,
   CREATE_TABLE,
+  DELETE_ACCESS_TOKEN,
   GET_TABLE_LIST,
   GET_TRASH_ITEMS,
   PERMANENT_DELETE_BASE,
@@ -1618,6 +1620,31 @@ describe('OpenAPI OAuthController (e2e)', () => {
         })
       );
       expect(error?.status).toBe(401);
+    });
+
+    it('/api/oauth/client/:clientId/revoke-token (GET) takes a token of that app only', async () => {
+      const bearer = (token: string) => ({ headers: { Authorization: `Bearer ${token}` } });
+      const other = (await oauthCreate({ ...oauthData, name: 'other app' })).data;
+      const otherToken = (await approve(other)).data.access_token;
+      const personal = await axios.post(CREATE_ACCESS_TOKEN, {
+        name: 'personal',
+        scopes: ['user|email_read'],
+        expiredTime: '2099-01-01',
+      });
+
+      for (const token of [otherToken, personal.data.token]) {
+        const error = await getError(() =>
+          anonymousAxios.get(`/oauth/client/${oauth.clientId}/revoke-token`, bearer(token))
+        );
+        expect(error?.status).toBe(403);
+      }
+      // both apps keep what they were granted
+      for (const token of [accessToken, otherToken]) {
+        expect((await anonymousAxios.get(`/auth/user`, bearer(token))).status).toBe(200);
+      }
+
+      await axios.delete(urlBuilder(DELETE_ACCESS_TOKEN, { id: personal.data.id }));
+      await oauthDelete(other.clientId);
     });
 
     it('/api/oauth/client/:clientId/revoke-access (POST)', async () => {

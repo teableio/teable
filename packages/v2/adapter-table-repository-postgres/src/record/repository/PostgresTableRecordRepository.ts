@@ -38,6 +38,7 @@ import {
   wrapDatabaseError,
 } from '../../shared/errors';
 import {
+  resolveTableSql,
   splitSchemaQualifiedTableName,
   toQualifiedIdentifierLiteral,
 } from '../../shared/sqlIdentifiers';
@@ -69,11 +70,8 @@ import type {
   IUpdateStrategy,
   UpdateImpactHint,
 } from '../computed';
-import {
-  buildSeedTaskInput,
-  collapseRecordChangesByRecordId,
-  noopComputedUpdatePauseRegistry,
-} from '../computed';
+import { buildSeedTaskInput, noopComputedUpdatePauseRegistry } from '../computed';
+import { buildComputedUpdateEvents } from '../computed/buildComputedUpdateEvents';
 import { dispatchComputedSameTxEvents } from '../computed/dispatchComputedSameTxEvents';
 import { v2RecordRepositoryPostgresTokens } from '../di/tokens';
 import { normalizeStoredLinkItems } from '../normalizeLinkItems';
@@ -2884,12 +2882,58 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
     const targetRef = toSqlTableRef(plan.targetTableName);
     const sourceRef = toSqlTableRef(plan.sourceTableName);
 
-    const result = await sql<{ __id: string }>`
+    // The planner walks downstream. Include stored lookups and rollups themselves:
+    // an input may be indirect, or displayed independently of any formula.
+    const pendingFieldIds: core.FieldId[] = [];
+    const missingValues = [];
+    let hasRelationalInputs = false;
+    for (const field of targetTable.getFields()) {
+      const type = field.type();
+      const relational =
+        type.equals(core.FieldType.lookup()) ||
+        type.equals(core.FieldType.rollup()) ||
+        type.equals(core.FieldType.conditionalLookup()) ||
+        type.equals(core.FieldType.conditionalRollup());
+      if ((!relational && !(field instanceof core.FormulaField)) || field.hasError().isError()) {
+        continue;
+      }
+      const column = field.dbFieldName().andThen((name) => name.value());
+      if (column.isErr()) return err(column.error);
+      if (!activeTargetColumns.has(column.value)) continue;
+      hasRelationalInputs ||= relational;
+      pendingFieldIds.push(field.id());
+      missingValues.push(sql`${sql.id(column.value)} IS NULL`);
+    }
+    // The copy preserves __id. Only narrow simple inserts with an explicit, complete
+    // source group. Spilled seeds, continuations and relational work may affect other rows.
+    const pendingWork = missingValues.length
+      ? sql`WITH pending_copy_work AS (
+          SELECT CASE WHEN ${!hasRelationalInputs}
+            AND (change_type = 'insert' OR (change_type = 'seed' AND dirty_stats->>'changeType' = 'insert'))
+            AND dirty_stats->'ledgerScopeId' IS NULL AND dirty_stats->'seedAllTableIds' IS NULL
+            AND seed_record_ids->1 IS NULL AND seed_record_ids->0->>'tableId' = seed_table_id
+            AND jsonb_typeof(seed_record_ids->0->'recordIds') = 'array'
+            AND seed_record_ids->0->'recordIds'->0 IS NOT NULL
+            THEN seed_record_ids->0->'recordIds' END AS ids
+          FROM ${resolveTableSql(db, 'computed_update_outbox')}
+          WHERE base_id = ${targetTable.baseId().toString()}
+            AND seed_table_id = ${plan.sourceTableId.toString()}
+        )`
+      : sql``;
+    // Read queue membership in the INSERT snapshot so a concurrent worker cannot
+    // leave us with blank rows but no remaining task. Expand inline ids only once.
+    const pendingFormula = missingValues.length
+      ? sql`, (EXISTS (SELECT 1 FROM pending_copy_work WHERE ids IS NULL)
+          OR ${sql.id('__id')} IN (SELECT jsonb_array_elements_text(ids) FROM pending_copy_work))
+          AND (${sql.join(missingValues, sql` OR `)}) AS "pendingFormula"`
+      : sql``;
+    const result = await sql<{ __id: string; pendingFormula?: boolean }>`
+          ${pendingWork}
           INSERT INTO ${targetRef} (${sql.raw(targetCols)})
           SELECT ${sql.raw(sourceExprs)}
           FROM ${sourceRef}
           ORDER BY ${sql.id('__auto_number')}
-          RETURNING ${sql.id('__id')}
+          RETURNING ${sql.id('__id')}${pendingFormula}
         `.execute(db);
 
     if (result.rows.length > 0) {
@@ -2964,21 +3008,32 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
           field.type().equals(core.FieldType.lastModifiedBy())
       )
       .map((field) => field.id());
-    if (recordIds.length > 0 && resetFieldIds.length > 0) {
-      const seedRecordIds: core.RecordId[] = [];
-      for (const id of recordIds) {
-        const recordId = core.RecordId.forLookup(id);
+    const resetSeeds = resetFieldIds.length
+      ? this.expandComputedSeedFieldIds(targetTable, resetFieldIds, {
+          includeZeroReferenceFormulas: true,
+        })
+      : [];
+    // Settled rows only need the existing system-field reset. Bound the additional
+    // RETURNING data needed for the same per-cell size checks as the import worker.
+    const pendingIds: core.RecordId[] = [];
+    const resetIds: core.RecordId[] = [];
+    if (resetSeeds.length || pendingFieldIds.length) {
+      for (const row of result.rows) {
+        if (!row.pendingFormula && !resetSeeds.length) continue;
+        const recordId = core.RecordId.forLookup(row.__id);
         if (recordId.isErr()) return err(recordId.error);
-        seedRecordIds.push(recordId.value);
+        (row.pendingFormula ? pendingIds : resetIds).push(recordId.value);
       }
-      // These are changed system values, not edits: recompute their consumers without
-      // initializing modification fields or waiting for an eventual outbox update.
+    }
+    const compute = async (
+      seedRecordIds: core.RecordId[],
+      changedFieldIds: core.FieldId[],
+      pending: boolean
+    ): Promise<Result<void, DomainError>> => {
       const computedPlan = await this.computedUpdatePlanner.plan(
         {
           table: targetTable,
-          changedFieldIds: this.expandComputedSeedFieldIds(targetTable, resetFieldIds, {
-            includeZeroReferenceFormulas: true,
-          }),
+          changedFieldIds,
           changedRecordIds: seedRecordIds,
           changeType: 'update',
           cyclePolicy: 'skip',
@@ -2991,8 +3046,45 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
         }
       );
       if (computedPlan.isErr()) return err(computedPlan.error);
-      const computedResult = await this.computedFieldUpdater.execute(computedPlan.value, context);
-      if (computedResult.isErr()) return err(computedResult.error);
+      const plan = computedPlan.value;
+      if (!pending) {
+        const reset = await this.computedFieldUpdater.execute(plan, context);
+        return reset.map(() => undefined);
+      }
+
+      // A cross-record edge can fan out to the entire table. Propagate it once and let
+      // the updater chunk its dirty targets. Only independent rows can split by seed.
+      const batchSize = plan.edges.length
+        ? seedRecordIds.length
+        : PostgresTableRecordRepository.INSERT_BATCH_SIZE;
+      for (let offset = 0; offset < seedRecordIds.length; offset += batchSize) {
+        const seedIds =
+          seedRecordIds.length <= batchSize
+            ? seedRecordIds
+            : seedRecordIds.slice(offset, offset + batchSize);
+        // Finish size checks and reverts at each dependency level before consumers
+        // read their inputs. The synchronous copy has no worker continuation.
+        const batch = await this.computedFieldUpdater.execute(
+          { ...plan, seedRecordIds: seedIds, sameTableBatches: [] },
+          context,
+          undefined,
+          { collectChanges: true, isolateOversizedComputedCells: true }
+        );
+        if (batch.isErr()) return err(batch.error);
+      }
+      return ok(undefined);
+    };
+    if (resetIds.length) {
+      const reset = await compute(resetIds, resetSeeds, false);
+      if (reset.isErr()) return err(reset.error);
+    }
+    if (pendingIds.length) {
+      const seeds = this.expandComputedSeedFieldIds(targetTable, [
+        ...resetFieldIds,
+        ...pendingFieldIds,
+      ]);
+      const pending = await compute(pendingIds, seeds, true);
+      if (pending.isErr()) return err(pending.error);
     }
     return ok({ rowCount: recordIds.length, recordIds });
   }
@@ -4057,6 +4149,7 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
                 : {}),
               ...(options?.assumeEmptyLinkState ? { assumeEmptyLinkState: true } : {}),
               ...(options?.restoreLinkCells ? { restoreLinkCells: true } : {}),
+              snapshotLinkOrder: options?.snapshotLinkOrder,
             },
           });
           if (batchDataResult.isErr()) {
@@ -4684,7 +4777,6 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
       if (this.computedUpdateStrategy.mode === 'sync') {
         const publishRes = await this.publishComputedUpdateEvents(
           context,
-          table.baseId(),
           executeResult.value,
           resolveComputedRealtimeOrchestration(context, recordIds.length, options.orchestration)
         );
@@ -5689,7 +5781,6 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
         if (this.computedUpdateStrategy.mode === 'sync') {
           const publishRes = await this.publishComputedUpdateEvents(
             context,
-            table.baseId(),
             executeResult.value,
             resolveComputedRealtimeOrchestration(context, 1)
           );
@@ -5895,7 +5986,6 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
         if (this.computedUpdateStrategy.mode === 'sync') {
           const publishRes = await this.publishComputedUpdateEvents(
             context,
-            table.baseId(),
             executeResult.value,
             resolveComputedRealtimeOrchestration(
               context,
@@ -6044,7 +6134,6 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
         if (this.computedUpdateStrategy.mode === 'sync') {
           const publishRes = await this.publishComputedUpdateEvents(
             context,
-            table.baseId(),
             executeResult.value,
             resolveComputedRealtimeOrchestration(context, 1)
           );
@@ -6115,7 +6204,6 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
 
   private async publishComputedUpdateEvents(
     context: core.IExecutionContext,
-    baseId: core.BaseId,
     result: ComputedUpdateResult | undefined,
     orchestration?: core.IBatchMutationOrchestration | undefined
   ): Promise<Result<void, DomainError>> {
@@ -6123,7 +6211,7 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
       return ok(undefined);
     }
 
-    const events = buildComputedUpdateEvents(result.changesByStep, baseId, orchestration);
+    const events = buildComputedUpdateEvents(result.changesByStep, orchestration);
     if (!events.length) {
       return ok(undefined);
     }
@@ -6378,68 +6466,6 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
     return ok(undefined);
   }
 }
-
-/**
- * Extract computed field changes for a specific record from ComputedUpdateResult.
- *
- * @param result - The computed update result (may be undefined for async mode)
- * @param recordId - The ID of the record to extract changes for
- * @returns A map of fieldId -> newValue, or undefined if no changes
- */
-const buildComputedUpdateEvents = (
-  changesByStep: ComputedUpdateResult['changesByStep'],
-  baseId: core.BaseId,
-  orchestration?: core.IBatchMutationOrchestration | undefined
-): core.RecordsBatchUpdated[] => {
-  if (changesByStep.length === 0) {
-    return [];
-  }
-
-  const changesByTable = new Map<string, (typeof changesByStep)[number]['recordChanges']>();
-  for (const stepChange of changesByStep) {
-    const existing = changesByTable.get(stepChange.tableId) ?? [];
-    changesByTable.set(stepChange.tableId, [...existing, ...stepChange.recordChanges]);
-  }
-
-  const events: core.RecordsBatchUpdated[] = [];
-
-  for (const [tableIdStr, recordChanges] of changesByTable) {
-    if (recordChanges.length === 0) {
-      continue;
-    }
-
-    const tableIdResult = core.TableId.create(tableIdStr);
-    if (tableIdResult.isErr()) {
-      continue;
-    }
-
-    const updates = collapseRecordChangesByRecordId(recordChanges).map((change) => ({
-      recordId: change.recordId,
-      oldVersion: change.oldVersion,
-      newVersion: change.newVersion ?? change.oldVersion + 1,
-      changes: change.changes.map((fieldChange) => ({
-        fieldId: fieldChange.fieldId,
-        oldValue: fieldChange.oldValue,
-        newValue: fieldChange.newValue,
-      })),
-    }));
-    if (updates.length === 0) {
-      continue;
-    }
-
-    events.push(
-      core.RecordsBatchUpdated.create({
-        tableId: tableIdResult.value,
-        baseId,
-        updates,
-        source: 'computed',
-        orchestration,
-      })
-    );
-  }
-
-  return events;
-};
 
 const resolveComputedRealtimeOrchestration = (
   context: core.IExecutionContext,

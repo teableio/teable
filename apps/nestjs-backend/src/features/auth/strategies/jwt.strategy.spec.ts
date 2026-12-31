@@ -8,7 +8,7 @@ import type { UserService } from '../../user/user.service';
 import type { TeableJwtService } from '../jwt/teable-jwt.service';
 import { JwtStrategy } from './jwt.strategy';
 import type { IJwtAuthInternalInfo } from './types';
-import { JwtAuthInternalType } from './types';
+import { JwtAuthInternalType, USER_TOKEN_PURPOSE } from './types';
 
 describe('JwtStrategy', () => {
   const teableJwtService = mockDeep<TeableJwtService>();
@@ -117,5 +117,50 @@ describe('JwtStrategy', () => {
     const chatTurn = { baseId: 'bse1', chatId: 'cht1', messageId: 'cmm1' };
     await validate({ userId: 'usr1', source: 'sandbox', chatTurn });
     expect(cls.set).toHaveBeenCalledWith('chatTurn', chatTurn);
+  });
+
+  it.each([
+    [
+      'the state of an integration authorization',
+      { userId: 'usr1', provider: 'googleSheet', name: 'x', redirectUri: '/' },
+    ],
+    ['a token for another purpose', { userId: 'usr1', purpose: 'some-later-use' }],
+    ['a sandbox marker it does not know', { userId: 'usr1', source: 'elsewhere' }],
+    ['a token that names nobody', { shareId: 'shr1' }],
+  ])('does not sign anyone in with %s', async (_what, payload) => {
+    userService.getUserById.mockResolvedValue({ id: 'usr1', name: 'u', notifyMeta: '{}' } as never);
+    await expect(validate({ ...payload, iat: 1, exp: 2 })).rejects.toThrow(UnauthorizedException);
+    expect(userService.getUserById).not.toHaveBeenCalled();
+    expect(cls.set).not.toHaveBeenCalledWith('user.id', expect.anything());
+  });
+
+  it('takes a user token with its purpose, whatever claims a later version adds', async () => {
+    userService.getUserById.mockResolvedValue({ id: 'usr1', name: 'u', notifyMeta: '{}' } as never);
+    const claims = { userId: 'usr1', source: 'sandbox', purpose: USER_TOKEN_PURPOSE, later: 1 };
+    await expect(validate(claims)).resolves.toMatchObject({ id: 'usr1' });
+    expect(cls.set).toHaveBeenCalledWith('authSource', 'sandbox');
+  });
+
+  it('takes a user token issued before it had a purpose', async () => {
+    userService.getUserById.mockResolvedValue({
+      id: 'plu1',
+      name: 'u',
+      isSystem: true,
+      notifyMeta: '{}',
+    } as never);
+    const sandboxPrincipal = { principalType: 'user', principalId: 'usr1' };
+    const user = await validate({
+      userId: 'plu1',
+      allowSystemUser: true,
+      source: 'sandbox',
+      // chatId: written until 2026-12
+      sandboxPrincipal: { ...sandboxPrincipal, chatId: 'cht1' },
+      chatTurn: { baseId: 'bse1', chatId: 'cht1', messageId: 'cmm1' },
+      iat: 1,
+      exp: 2,
+    });
+    expect(user).toMatchObject({ id: 'plu1' });
+    expect(cls.set).toHaveBeenCalledWith('authSource', 'sandbox');
+    expect(cls.set).toHaveBeenCalledWith('sandboxPrincipal', sandboxPrincipal);
   });
 });

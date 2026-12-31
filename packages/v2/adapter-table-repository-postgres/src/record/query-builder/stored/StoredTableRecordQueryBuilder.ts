@@ -75,6 +75,7 @@ export class StoredTableRecordQueryBuilder implements ITableRecordQueryBuilder {
   private readonly whereExpressions: Array<Expression<SqlBool>> = [];
   private idsOnlyValue = false;
   private valuesOnlyValue = false;
+  private snapshotSource?: RawBuilder<unknown>;
   private readonly sourceTableName?: string;
   private fieldMaskSqlMapValue: FieldMaskSqlMap | undefined;
 
@@ -102,7 +103,8 @@ export class StoredTableRecordQueryBuilder implements ITableRecordQueryBuilder {
     return this;
   }
 
-  valuesOnly(): this {
+  valuesOnly(snapshotSource?: RawBuilder<unknown>): this {
+    this.snapshotSource = snapshotSource;
     this.valuesOnlyValue = true;
     return this;
   }
@@ -305,7 +307,7 @@ export class StoredTableRecordQueryBuilder implements ITableRecordQueryBuilder {
 
         let query = applyConditions(
           this.db
-            .selectFrom(`${tableName} as ${T}`)
+            .selectFrom(this.snapshotSource?.as(T) ?? `${tableName} as ${T}`)
             .select(this.idsOnlyValue ? () => [idColumn] : () => payloadColumns) as unknown as QB
         );
         for (const clause of resolvedClauses) {

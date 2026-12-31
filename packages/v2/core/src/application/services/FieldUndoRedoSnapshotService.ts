@@ -317,7 +317,8 @@ export class FieldUndoRedoSnapshotService {
           : yield* await service.captureRecordsForFields(
               context,
               table,
-              sources.map((source) => source.field)
+              sources.map((source) => source.field),
+              options?.tablesBeforeDeletionById !== undefined
             );
 
       return ok(
@@ -495,7 +496,8 @@ export class FieldUndoRedoSnapshotService {
   private async captureRecords(
     context: IExecutionContext,
     table: Table,
-    field: Field
+    field: Field,
+    snapshotLinkOrders: boolean
   ): Promise<Result<NonNullable<UndoRedoFieldSnapshot['records']> | undefined, DomainError>> {
     if (field.computed().toBoolean()) {
       return ok(undefined);
@@ -508,6 +510,7 @@ export class FieldUndoRedoSnapshotService {
       includeTotal: false,
       projectionFieldIds: [field.id()],
       valuesOnly: true,
+      ...(snapshotLinkOrders ? { snapshotLinkOrders } : {}),
     });
     if (queryResult.isErr()) {
       if (this.isMissingColumnError(queryResult.error)) {
@@ -522,7 +525,8 @@ export class FieldUndoRedoSnapshotService {
   private async captureRecordsForFields(
     context: IExecutionContext,
     table: Table,
-    fields: ReadonlyArray<Field>
+    fields: ReadonlyArray<Field>,
+    snapshotLinkOrders: boolean
   ): Promise<Result<ReadonlyMap<string, SnapshotRecordValues | undefined>, DomainError>> {
     const recordsByFieldId = new Map<string, SnapshotRecordValues | undefined>();
     const storedFields = fields.filter((field) => !field.computed().toBoolean());
@@ -546,6 +550,7 @@ export class FieldUndoRedoSnapshotService {
       includeTotal: false,
       projectionFieldIds: storedFields.map((field) => field.id()),
       valuesOnly: true,
+      ...(snapshotLinkOrders ? { snapshotLinkOrders } : {}),
     });
     if (queryResult.isErr()) {
       if (!this.isMissingColumnError(queryResult.error)) {
@@ -558,7 +563,12 @@ export class FieldUndoRedoSnapshotService {
       }
 
       for (const field of storedFields) {
-        const fieldRecordsResult = await this.captureRecords(context, table, field);
+        const fieldRecordsResult = await this.captureRecords(
+          context,
+          table,
+          field,
+          snapshotLinkOrders
+        );
         if (fieldRecordsResult.isErr()) {
           return err(fieldRecordsResult.error);
         }

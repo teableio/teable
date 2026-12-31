@@ -2,6 +2,7 @@ import { err, ok } from 'neverthrow';
 import type { Result } from 'neverthrow';
 import { match } from 'ts-pattern';
 
+import { areRecordFieldValuesEqual } from '../application/services/RecordFieldValueEquality';
 import { BaseId } from '../domain/base/BaseId';
 import type { IDomainContext } from '../domain/shared/DomainContext';
 import { domainError, type DomainError } from '../domain/shared/DomainError';
@@ -35,6 +36,7 @@ import { DateDefaultValue } from '../domain/table/fields/types/DateDefaultValue'
 import { DateField } from '../domain/table/fields/types/DateField';
 import { DateTimeFormatting } from '../domain/table/fields/types/DateTimeFormatting';
 import { FieldColor, fieldColorValues } from '../domain/table/fields/types/FieldColor';
+import { FieldHasError } from '../domain/table/fields/types/FieldHasError';
 import { FieldNotNull } from '../domain/table/fields/types/FieldNotNull';
 import { FieldUnique } from '../domain/table/fields/types/FieldUnique';
 import { FormulaExpression } from '../domain/table/fields/types/FormulaExpression';
@@ -140,10 +142,12 @@ import {
   getFormulaSourceBudget,
   getDomainContext,
   type IExecutionContext,
+  isUndoRedoReplay,
 } from '../ports/ExecutionContext';
 import { DefaultTableMapper } from '../ports/mappers/defaults/DefaultTableMapper';
 import { validateFieldAiConfig } from '../schemas/field';
 import type { IUpdateTableFieldSpec } from './IUpdateTableFieldSpec';
+import { reconcileComputedSnapshot } from './reconcileComputedSnapshot';
 
 // ============ Helper functions ============
 
@@ -3156,7 +3160,8 @@ class UpdateLookupFieldSpec implements IUpdateTableFieldSpec {
     private readonly shouldClearShowAs: boolean,
     private readonly foreignTablesValue: ReadonlyArray<Table>,
     private readonly innerOptionsValue: Readonly<Record<string, unknown>> | undefined,
-    private readonly isFullUpdate: boolean
+    private readonly isFullUpdate: boolean,
+    private readonly isReplay: boolean
   ) {}
 
   static create(
@@ -3179,6 +3184,7 @@ class UpdateLookupFieldSpec implements IUpdateTableFieldSpec {
     context?: {
       foreignTables?: ReadonlyArray<Table>;
       updateMode?: FieldUpdateMode;
+      isReplay?: boolean;
     }
   ): Result<UpdateLookupFieldSpec, DomainError> {
     const isFullUpdate = context?.updateMode === 'full';
@@ -3232,7 +3238,8 @@ class UpdateLookupFieldSpec implements IUpdateTableFieldSpec {
               shouldClearShowAs,
               context?.foreignTables ?? [],
               innerOptions,
-              isFullUpdate
+              isFullUpdate,
+              context?.isReplay === true
             )
         )
       );
@@ -3288,19 +3295,33 @@ class UpdateLookupFieldSpec implements IUpdateTableFieldSpec {
       }
       const nextOptions = nextOptionsResult.value;
 
-      // Display-only convert sends unchanged lookup IDs plus innerOptions (formatting/showAs).
-      // Still emit an update so the patch is applied (T6332).
+      // FieldCondition.equals compares flattened items. A nested AND/OR change still
+      // changes the rows selected by a replay, even when all the items are identical.
+      const sameDefinition = this.isReplay
+        ? areRecordFieldValuesEqual(nextOptions.toDto(), currentOptions.toDto())
+        : nextOptions.equals(currentOptions);
+      // A healthy lookup needs no backfill for a display replay. A broken one may be
+      // recovering a missing dependency even if the lookup definition is unchanged.
+      const displayOnly =
+        this.isReplay &&
+        sameDefinition &&
+        !currentField.hasError().isError() &&
+        !currentField.isPending();
+      const unchangedDisplay =
+        displayOnly &&
+        areRecordFieldValuesEqual(this.innerOptionsValue, currentField.innerOptionsPatch());
       if (
-        !nextOptions.equals(currentOptions) ||
-        this.shouldForceClearShowAs(currentField) ||
-        this.innerOptionsValue !== undefined
+        !unchangedDisplay &&
+        (!sameDefinition || this.shouldForceClearShowAs(currentField) || this.innerOptionsValue)
       ) {
+        const patch = this.resolveInnerOptionsPatch(currentField);
         specs.push(
           UpdateLookupOptionsSpec.create(
             currentField.id(),
             currentOptions,
             nextOptions,
-            this.resolveInnerOptionsPatch(currentField)
+            patch,
+            displayOnly
           )
         );
       }
@@ -3759,6 +3780,32 @@ export const parseUpdateFieldSpec = (
     return err(domainError.validation({ message: 'Button maxCount must be a positive integer' }));
   }
 
+  const isReplay = replayMode === 'undo' || replayMode === 'redo';
+  const formatting = input.innerOptions?.formatting;
+  if (
+    isReplay &&
+    (input.type === 'lookup' || input.type === 'conditionalLookup') &&
+    formatting &&
+    typeof formatting === 'object' &&
+    input.options &&
+    typeof input.options === 'object' &&
+    'foreignTableId' in input.options &&
+    'lookupFieldId' in input.options
+  ) {
+    // A separate table's history may have converted the source since this snapshot was taken.
+    const { foreignTableId, lookupFieldId } = input.options;
+    const source = options?.foreignTables?.find(
+      (table) => table.id().toString() === foreignTableId
+    );
+    const valueType = source
+      ?.getField((field) => field.id().toString() === lookupFieldId)
+      .andThen((field) => field.accept(new FieldValueTypeVisitor()));
+    const expectedType = 'date' in formatting ? 'dateTime' : 'number';
+    if (valueType?.isOk() && valueType.value.cellValueType.toString() !== expectedType) {
+      input = { ...input, innerOptions: undefined };
+    }
+  }
+
   // Check if type is changing (type conversion)
   if (input.type && input.type !== fieldType) {
     return parseTypeConversion(currentField, input, options);
@@ -3851,6 +3898,7 @@ export const parseUpdateFieldSpec = (
       UpdateLookupFieldSpec.create(input as Parameters<typeof UpdateLookupFieldSpec.create>[0], {
         foreignTables: options?.foreignTables,
         updateMode: input.updateMode,
+        isReplay,
       })
     )
     .with('conditionalLookup', () =>
@@ -3906,7 +3954,85 @@ export const buildUpdateFieldSpecs = (
     staleSymmetricFieldId?: FieldId;
   }
 ): Result<ReadonlyArray<ISpecification<Table, ITableSpecVisitor>>, DomainError> => {
-  const updateSpecResult = parseUpdateFieldSpec(currentField, input, options);
+  const snapshot =
+    input.updateMode === 'full' &&
+    options?.hostTable &&
+    options.executionContext &&
+    isUndoRedoReplay(options.executionContext)
+      ? reconcileComputedSnapshot(
+          input,
+          options.hostTable,
+          options.foreignTables ?? [],
+          options.executionContext,
+          currentField instanceof FormulaField ? currentField.expression() : undefined
+        )
+      : undefined;
+  if (snapshot && snapshot.isErr()) return err(snapshot.error);
+  let definition = snapshot?.value.input ?? input;
+  const invalid = snapshot?.value.rollupError;
+  let rebuild = Boolean(invalid);
+  if (
+    snapshot &&
+    (currentField instanceof RollupField || currentField instanceof ConditionalRollupField) &&
+    definition.type === currentField.type().toString()
+  ) {
+    const cellType = currentField.cellValueType();
+    if (cellType.isErr()) return err(cellType.error);
+    const multiple = currentField.isMultipleCellValue();
+    if (multiple.isErr()) return err(multiple.error);
+    const shapeChanged =
+      cellType.value.toString() !== definition.cellValueType ||
+      multiple.value.toBoolean() !== definition.isMultipleCellValue;
+    if (invalid) {
+      // An errored aggregate keeps its last valid storage. A rename must not
+      // rebuild that column or enqueue a full-table backfill.
+      const sameConfig =
+        currentField instanceof RollupField
+          ? RollupFieldConfig.create(definition.config)
+              .map((config) => config.equals(currentField.config()))
+              .unwrapOr(false)
+          : ConditionalRollupConfig.create(definition.config)
+              .map((config) => config.equals(currentField.config()))
+              .unwrapOr(false);
+      const saved = definition.options as {
+        expression: string;
+        formatting?: unknown;
+        showAs?: unknown;
+        timeZone?: string;
+      };
+      if (sameConfig && saved.expression === currentField.expression().toString()) {
+        // A display edit on a broken conditional rollup must validate against
+        // the retained result shape, not the incompatible source.
+        const formatting = parseFormulaFormatting(saved.formatting);
+        if (formatting.isErr()) return err(formatting.error);
+        const showAs = parseFormulaShowAs(saved.showAs);
+        if (showAs.isErr()) return err(showAs.error);
+        rebuild =
+          !shapeChanged &&
+          (!optionalEquals(formatting.value, currentField.formatting()) ||
+            !optionalEquals(showAs.value, currentField.showAs()) ||
+            saved.timeZone !== currentField.timeZone()?.toString());
+        if (!rebuild) definition = { ...definition, options: undefined };
+      } else if (shapeChanged) {
+        definition = {
+          ...definition,
+          cellValueType: cellType.value.toString(),
+          isMultipleCellValue: multiple.value.toBoolean(),
+          options: {
+            ...saved,
+            formatting: currentField.formatting()?.toDto(),
+            showAs: currentField.showAs()?.toDto(),
+          },
+        };
+      }
+    } else {
+      // Repointing MAX can change the result type without changing its expression.
+      rebuild = shapeChanged;
+    }
+  }
+  const updateSpecResult = rebuild
+    ? parseTypeConversion(currentField, definition, options)
+    : parseUpdateFieldSpec(currentField, definition, options);
   if (updateSpecResult.isErr()) {
     return err(updateSpecResult.error);
   }
@@ -3922,11 +4048,12 @@ export const buildUpdateFieldSpecs = (
                 baseId: options?.hostTable?.baseId(),
                 tableId: options?.hostTable?.id(),
               })
-              .andThen((newField) =>
-                ensureDbFieldName(newField, stableDbFieldName).map(() => [
+              .andThen((newField) => {
+                if (snapshot?.value.rollupError) newField.setHasError(FieldHasError.error());
+                return ensureDbFieldName(newField, stableDbFieldName).map(() => [
                   TableUpdateFieldTypeSpec.create(currentField, newField),
-                ])
-              )
+                ]);
+              })
           )
       )
     : updateSpec.buildSpecs(currentField);
@@ -3935,6 +4062,21 @@ export const buildUpdateFieldSpecs = (
   }
 
   const specs = [...specsResult.value];
+  if (
+    rebuild &&
+    input.type === currentField.type().toString() &&
+    input.name !== undefined &&
+    input.name !== currentField.name().toString()
+  ) {
+    const name = FieldName.create(input.name);
+    if (name.isErr()) return err(name.error);
+    specs.push(TableUpdateFieldNameSpec.create(currentField.id(), currentField.name(), name.value));
+  }
+  if (invalid && !currentField.hasError().isError()) {
+    specs.push(TableUpdateFieldHasErrorSpec.setError(currentField.id(), currentField.hasError()));
+  } else if (rebuild && !invalid && currentField.hasError().isError()) {
+    specs.push(TableUpdateFieldHasErrorSpec.clearError(currentField.id(), currentField.hasError()));
+  }
 
   if (input.dbFieldName) {
     const currentDbFieldNameResult = currentField.dbFieldName();
@@ -4020,6 +4162,7 @@ const parseTypeConversion = (
     name?: string;
     description?: string | null;
     options?: unknown;
+    innerOptions?: Readonly<Record<string, unknown>>;
     config?: unknown;
     notNull?: unknown;
     unique?: unknown;
@@ -4050,6 +4193,7 @@ const parseTypeConversion = (
       ? (input.description ?? null)
       : currentField.description(),
     options: input.options,
+    innerOptions: input.innerOptions,
     config: input.config,
     notNull: input.notNull,
     unique: input.unique,

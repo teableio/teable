@@ -10,7 +10,7 @@ import { TeableJwtService } from '../jwt/teable-jwt.service';
 import { pickUserMe } from '../utils';
 import { JWT_TOKEN_STRATEGY_NAME } from './constant';
 import type { IJwtAuthInternalInfo, IJwtAuthInfo } from './types';
-import { JwtAuthInternalType, jwtAuthInternalInfoSchema } from './types';
+import { JwtAuthInternalType, jwtAuthInternalInfoSchema, jwtUserTokenSchema } from './types';
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy, JWT_TOKEN_STRATEGY_NAME) {
@@ -43,7 +43,11 @@ export class JwtStrategy extends PassportStrategy(Strategy, JWT_TOKEN_STRATEGY_N
       }
       return this.validateInternalToken(parsed.data, req);
     }
-    return this.validateUserToken(payload);
+    const parsed = jwtUserTokenSchema.safeParse(payload);
+    if (!parsed.success) {
+      throw new UnauthorizedException('Not a user token');
+    }
+    return this.validateUserToken(parsed.data);
   }
 
   private async validateInternalToken(payload: IJwtAuthInternalInfo, req: Request) {

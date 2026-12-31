@@ -57,21 +57,32 @@ describe('AuthService.getTempToken', () => {
   it('lasts ten minutes when nothing limits it', async () => {
     const { expiresTime } = await service.getTempToken();
 
-    expect(jwtService.signAsync).toHaveBeenCalledWith({ userId: 'usr1' }, { expiresIn: '10m' });
+    expect(jwtService.signAsync).toHaveBeenCalledWith(
+      { purpose: 'user-token', userId: 'usr1' },
+      { expiresIn: '10m' }
+    );
     expect(expiresTime).toBe('2026-01-01T00:10:00.000Z');
   });
 
   it('ends at notAfter when that comes first', async () => {
     const { expiresTime } = await service.getTempToken({ notAfter: secondsFromNow(90) });
 
-    expect(jwtService.signAsync).toHaveBeenCalledWith({ userId: 'usr1', exp: secondsFromNow(90) });
+    expect(jwtService.signAsync).toHaveBeenCalledWith({
+      purpose: 'user-token',
+      userId: 'usr1',
+      exp: secondsFromNow(90),
+    });
     expect(expiresTime).toBe('2026-01-01T00:01:30.000Z');
   });
 
   it('keeps its own lifetime when notAfter comes later', async () => {
     const { expiresTime } = await service.getTempToken({ notAfter: secondsFromNow(86_400) });
 
-    expect(jwtService.signAsync).toHaveBeenCalledWith({ userId: 'usr1', exp: secondsFromNow(600) });
+    expect(jwtService.signAsync).toHaveBeenCalledWith({
+      purpose: 'user-token',
+      userId: 'usr1',
+      exp: secondsFromNow(600),
+    });
     expect(expiresTime).toBe('2026-01-01T00:10:00.000Z');
   });
 
@@ -81,7 +92,11 @@ describe('AuthService.getTempToken', () => {
 
     const { expiresTime } = await service.getTempToken({ notAfter: secondsFromNow(601) });
 
-    expect(jwtService.signAsync).toHaveBeenCalledWith({ userId: 'usr1', exp: secondsFromNow(600) });
+    expect(jwtService.signAsync).toHaveBeenCalledWith({
+      purpose: 'user-token',
+      userId: 'usr1',
+      exp: secondsFromNow(600),
+    });
     expect(expiresTime).toBe('2026-01-01T00:10:00.000Z');
   });
 });

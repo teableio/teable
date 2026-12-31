@@ -8,7 +8,7 @@ export const DELETE_COMMENT_SUBSCRIBE = '/comment/{tableId}/{recordId}/subscribe
 export const DeleteCommentSubscribeRoute: RouteConfig = registerRoute({
   method: 'delete',
   path: DELETE_COMMENT_SUBSCRIBE,
-  description: 'unsubscribe record comment',
+  description: "Remove the current user's subscription to the comments of a record",
   request: {
     params: z.object({
       tableId: z.string(),
@@ -17,7 +17,7 @@ export const DeleteCommentSubscribeRoute: RouteConfig = registerRoute({
   },
   responses: {
     200: {
-      description: 'Successfully subscribe record comment.',
+      description: 'Successfully unsubscribe record comment.',
     },
   },
   tags: ['comment'],

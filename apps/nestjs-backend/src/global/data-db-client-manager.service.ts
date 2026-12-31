@@ -696,8 +696,9 @@ const insertArchivedRerunSeedRows = async (
         table_id: 'table_id',
         record_id: 'record_id',
       });
+    // Migrated databases appended table_id after record_id. INSERT ... SELECT maps by position.
     await computedOutboxKnexTable(trx, target, 'computed_update_outbox_seed')
-      .insert(source)
+      .insert(trx.raw('(id, task_id, table_id, record_id) ?', [source]))
       .onConflict(['task_id', 'table_id', 'record_id'])
       .ignore();
   }

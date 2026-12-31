@@ -56,6 +56,7 @@ const notAllowedOperationI18nKey = 'httpErrors.permission.notAllowedOperation';
  */
 const shareExcludedPermissions = new Set<Action>([
   'view|share',
+  'record|comment',
   'space|invite_email',
   'base|invite_email',
   'user|email_read',

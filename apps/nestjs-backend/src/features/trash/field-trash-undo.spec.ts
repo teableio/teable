@@ -306,13 +306,13 @@ describe.each([
       (await sql<{ type: string }>`select type from field where id = ${fieldId}`.execute(db))
         .rows[0]?.type;
     /** The cells of each record in a column, while the table has it. */
-    const column = async (columnName: string) => {
+    const column = async (columnName: string, ids = recordIds) => {
       const { fields } = await tableState();
       const [schema, name] = fields[0]!.tableName.split('.');
       const { rows } = await sql<{ id: string; value: unknown }>`
         select __id as id, ${sql.ref(columnName)} as value from ${sql.table(`${schema}.${name}`)}
       `.execute(db);
-      return recordIds.map((id) => rows.find((row) => row.id === id)?.value ?? null);
+      return ids.map((id) => rows.find((row) => row.id === id)?.value ?? null);
     };
     /** Writes a cell past what a new edit is checked for; one with JSON as its text. */
     const setCell = async (columnName: string, recordId: string, value: unknown) => {
@@ -3372,6 +3372,120 @@ describe.each([
         .map((id) => ({ id }));
 
     it.each(
+      valueStores.flatMap(([storage, writes]) =>
+        ['oneMany', 'manyMany'].map((relationship) => [relationship, storage, writes] as const)
+      )
+    )(
+      'preserves reordered %s links after opposite-field undo and trash restore (values %s)',
+      async (relationship, _storage, writes) => {
+        vi.stubEnv('TEABLE_FIELD_TRASH_RECORD_WRITES', writes);
+        const other = await createOtherTable();
+        const targets: string[] = [];
+        for (const name of ['A', 'B', 'C', 'D']) {
+          const { record } = await done<CreateRecordResult>(
+            CreateRecordCommand.create({
+              tableId: other.id,
+              fields: { [other.name]: name },
+            })._unsafeUnwrap()
+          );
+          targets.push(record.id().toString());
+        }
+        const link = await createLink({
+          relationship,
+          foreignTableId: other.id,
+          lookupFieldId: other.name,
+        });
+        const half = await otherHalfOf(link);
+        const setLinks = (ids: string[]) => edit({ [link]: ids.map((id) => ({ id })) });
+        await setLinks(targets);
+        await runtime.processOutbox();
+        const reordered = [targets[3]!, targets[1]!, targets[2]!, targets[0]!];
+        await setLinks(reordered);
+        const checkBoth = async () => {
+          expect(await linkedIds(link)).toEqual([reordered, [], []]);
+          await within(other.id, async () => {
+            const source = expect.objectContaining({ id: recordIds[0] });
+            expect(await column(await columnOf(half), targets)).toEqual(
+              targets.map(() => (relationship === 'manyMany' ? [source] : source))
+            );
+          });
+        };
+        await checkBoth();
+        await within(other.id, async () => {
+          await deleteFields([half]);
+          expect(await undo()).toBe('done');
+        });
+        await checkBoth();
+        await within(other.id, async () => {
+          await deleteFields([half]);
+          await restoreFromTrash(await lastDelete());
+        });
+        await checkBoth();
+      }
+    );
+
+    it('keeps tied links before a new link at the same position after restoring the other half', async () => {
+      const link = await createLink();
+      const half = await otherHalfOf(link);
+      const [first, second, third] = recordIds as [string, string, string];
+      const set = (id: string, targets: string[]) =>
+        editRecord(id, { [link]: targets.map((target) => ({ id: target })) });
+      // Insert in reverse record order. The first two links into the same cell tie at 1.
+      await set(second, [third, first]);
+      await set(first, [third, second]);
+      expect(await linkedIds(half)).toEqual([[second], [first], [second, first]]);
+      await deleteFields([half]);
+      await restoreFromTrash(await lastDelete());
+      expect(await linkedIds(link)).toEqual([[third, second], [third, first], []]);
+      expect(await linkedIds(half)).toEqual([[second], [first], [second, first]]);
+      await set(third, [third]);
+      expect(await linkedIds(half)).toEqual([[second], [first], [second, first, third]]);
+      // Repeated insertions can leave just one float8 step before a tie. Preserve the
+      // same visible order while recreating that spacing without dozens of restores.
+      const { fkHostTableName, selfKeyName, foreignKeyName } = (await definitions()).find(
+        (field) => field.id === link
+      )!.options as { fkHostTableName: string; selfKeyName: string; foreignKeyName: string };
+      await sql`UPDATE ${sql.table(fkHostTableName)} SET __order = 0.9999999999999999::float8
+        WHERE ${sql.id(selfKeyName)} = ${second} AND ${sql.id(foreignKeyName)} = ${third}`.execute(
+        db
+      );
+      await deleteFields([link]);
+      expect(await undo()).toBe('done');
+      expect(await linkedIds(half)).toEqual([[second], [first], [second, first, third]]);
+      expect(await linkedIds(link)).toEqual([[third, second], [third, first], [third]]);
+    });
+
+    it.each(valueStores)(
+      'restores link arrays from snapshots without edge positions (values %s)',
+      async (_storage, writes) => {
+        vi.stubEnv('TEABLE_FIELD_TRASH_RECORD_WRITES', writes);
+        const link = await createLink();
+        const ids = [recordIds[2]!, recordIds[1]!];
+        await edit({ [link]: ids.map((id) => ({ id })) });
+        await runtime.processOutbox();
+        await deleteFields([link]);
+        const trashId = await lastDelete();
+        // Recreate a pre-order snapshot, retaining the original array and titles.
+        if (writes === 'true') {
+          await sql`UPDATE field_trash_record SET fields = jsonb_set(fields, ARRAY[${link}::text],
+            (SELECT jsonb_agg(item - '__linkOrder' ORDER BY n)
+             FROM jsonb_array_elements(fields -> ${link}::text) WITH ORDINALITY AS a(item, n)))
+            WHERE trash_id = ${trashId} AND record_id = ${recordIds[0]}`.execute(db);
+        } else {
+          const { rows } = await sql<{
+            snapshot: string;
+          }>`SELECT snapshot FROM table_trash WHERE id = ${trashId}`.execute(db);
+          const legacy = JSON.stringify(JSON.parse(rows[0]!.snapshot), (key, value) =>
+            key === '__linkOrder' ? undefined : value
+          );
+          await sql`UPDATE table_trash SET snapshot = ${legacy} WHERE id = ${trashId}`.execute(db);
+        }
+        await restoreFromTrash(trashId);
+        expect(await linkedIds(link)).toEqual([ids, [], []]);
+      }
+    );
+
+    it.each(
       valueStores.flatMap(([store, writes]) =>
         ['undone', 'restored by hand'].map((how) => [how, store, writes] as const)
       )
@@ -3406,7 +3520,6 @@ describe.each([
           else await restoreFromTrash();
         };
 
-        // The cells of the other half name one record each: the order is that of their rows.
         await within(other.id, () => deleteAndBringBack(half));
         expect(await linkedIds(link)).toEqual(before);
         await deleteAndBringBack(link);

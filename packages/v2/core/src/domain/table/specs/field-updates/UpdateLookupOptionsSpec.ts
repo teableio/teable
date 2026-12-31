@@ -19,7 +19,8 @@ export class UpdateLookupOptionsSpec<
     private readonly fieldIdValue: FieldId,
     private readonly previousOptionsValue: LookupOptions,
     private readonly nextOptionsValue: LookupOptions,
-    private readonly innerOptionsPatchValue?: Readonly<Record<string, unknown>>
+    private readonly innerOptionsPatchValue?: Readonly<Record<string, unknown>>,
+    readonly displayOnly = false
   ) {
     super();
   }
@@ -28,9 +29,16 @@ export class UpdateLookupOptionsSpec<
     fieldId: FieldId,
     previousOptions: LookupOptions,
     nextOptions: LookupOptions,
-    innerOptionsPatch?: Readonly<Record<string, unknown>>
+    innerOptionsPatch?: Readonly<Record<string, unknown>>,
+    displayOnly = false
   ): UpdateLookupOptionsSpec {
-    return new UpdateLookupOptionsSpec(fieldId, previousOptions, nextOptions, innerOptionsPatch);
+    return new UpdateLookupOptionsSpec(
+      fieldId,
+      previousOptions,
+      nextOptions,
+      innerOptionsPatch,
+      displayOnly
+    );
   }
 
   fieldId(): FieldId {

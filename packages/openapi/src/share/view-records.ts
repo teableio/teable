@@ -40,6 +40,20 @@ export const ShareViewRecordsRoute: RouteConfig = registerRoute({
   tags: ['share'],
 });
 
+export const getShareViewVersion = async (shareId: string, viewId: string) => {
+  const { data } = await axios.get<{ v: number }[]>(
+    urlBuilder('/share/{shareId}/socket/view/snapshot-bulk', { shareId }),
+    { params: { ids: [viewId] } }
+  );
+  return data[0]?.v;
+};
+
+export const getShareViewRecordIds = (shareId: string, query: IShareViewRecordsRo) =>
+  axios.post<{ ids: string[] }>(
+    urlBuilder('/share/{shareId}/socket/record/doc-ids', { shareId }),
+    query
+  );
+
 export const getShareViewRecords = async (shareId: string, query: IShareViewRecordsRo) => {
   return axios.get<IRecordsVo>(urlBuilder(SHARE_VIEW_RECORDS, { shareId }), {
     params: {

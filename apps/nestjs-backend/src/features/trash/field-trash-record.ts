@@ -1,3 +1,5 @@
+import { fieldSnapshotSource } from '@teable/v2-adapter-table-repository-postgres';
+import type { Field } from '@teable/v2-core';
 import type { Expression, Generated, Kysely, QueryExecutorProvider } from 'kysely';
 import { sql } from 'kysely';
 import { chunk } from 'lodash';
@@ -182,6 +184,7 @@ export const fieldTrashRecordWritesEnabled = () =>
 export type IFieldTrashRecordColumn = {
   readonly fieldId: string;
   readonly column: string;
+  readonly field?: Field;
 };
 
 export type IFieldTrashRecord = {
@@ -260,6 +263,7 @@ export const copyFieldTrashRecordValues = async (
   const columns = input.columns.filter(({ column }) => present.has(column));
 
   if (!columns.length) return;
+  const source = await fieldSnapshotSource(db, input.dbTableName, columns);
 
   // Many at a time: each `||` copies all that is there so far. jsonb_strip_nulls would also strip
   // nulls nested inside a JSON cell.
@@ -286,7 +290,7 @@ export const copyFieldTrashRecordValues = async (
     .columns(['trash_id', 'table_id', 'record_id', 'fields'])
     .expression(
       db
-        .selectFrom(sql`${sql.id(...tableParts)}`.as('t'))
+        .selectFrom((source ?? sql`${sql.id(...tableParts)}`).as('t'))
         .select([
           sql<string>`${input.trashId}::text`.as('trash_id'),
           sql<string>`${input.tableId}::text`.as('table_id'),

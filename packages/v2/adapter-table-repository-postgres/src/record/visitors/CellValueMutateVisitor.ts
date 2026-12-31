@@ -25,6 +25,7 @@ import type {
   SetUserValueByIdentifierSpec,
   Table,
   SetButtonValueSpec,
+  UpdateManyStreamOptions,
 } from '@teable/v2-core';
 import {
   CellValue,
@@ -98,6 +99,7 @@ export interface CellValueMutateContext {
   deferAttachmentTableReplace?: boolean;
   deferredJunctionReplacements?: JunctionTableReplacement[];
   restoreLinkCells?: boolean;
+  snapshotLinkOrder?: UpdateManyStreamOptions['snapshotLinkOrder'];
 }
 
 /**
@@ -638,7 +640,12 @@ export class CellValueMutateVisitor implements ICellValueSpecVisitor {
             foreignKeyName,
             orderColumnName,
             recordId: visitor.ctx.recordId,
-            linkItems,
+            linkItems: visitor.ctx.snapshotLinkOrder
+              ? linkItems.map(({ id }) => ({
+                  id,
+                  order: visitor.ctx.snapshotLinkOrder?.(visitor.ctx.recordId, fieldIdStr, id),
+                }))
+              : linkItems,
             preserveExistingOrder:
               visitor.ctx.restoreLinkCells === true &&
               relationship === 'manyMany' &&
@@ -736,6 +743,16 @@ export class CellValueMutateVisitor implements ICellValueSpecVisitor {
         } else {
           // FK column is on the main table
           visitor.setClauses[foreignKeyName] = linkItems[0]?.id ?? null;
+          if (relationship === 'manyOne' && orderColumnName && linkItems[0]) {
+            const order = visitor.ctx.snapshotLinkOrder?.(
+              visitor.ctx.recordId,
+              fieldIdStr,
+              linkItems[0].id
+            );
+            if (order !== undefined) {
+              visitor.setClauses[orderColumnName] = sql`${order}::double precision`;
+            }
+          }
         }
       } else if (relationship === 'oneMany') {
         // oneMany (two-way): FK is on the foreign table

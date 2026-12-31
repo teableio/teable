@@ -25,6 +25,7 @@ import type { Kysely } from 'kysely';
 import { ClsService } from 'nestjs-cls';
 import { CustomHttpException } from '../../custom.exception';
 import type { IClsStore } from '../../types/cls';
+import { rowNotFoundAs } from '../../utils/row-not-found';
 import { AuditScope } from '../audit/audit-scope';
 import { replaceStringByMap } from '../base/utils';
 import { CollaboratorService } from '../collaborator/collaborator.service';
@@ -149,26 +150,38 @@ export class PluginPanelService {
     };
   }
 
+  private pluginPanelNotFound() {
+    return new CustomHttpException('Plugin panel not found', HttpErrorCode.NOT_FOUND, {
+      localization: {
+        i18nKey: 'httpErrors.pluginPanel.notFound',
+      },
+    });
+  }
+
   renamePluginPanel(
     tableId: string,
     pluginPanelId: string,
     renamePluginPanelRo: IPluginPanelRenameRo
   ) {
     const { name } = renamePluginPanelRo;
-    return this.prismaService.pluginPanel.update({
-      where: { id: pluginPanelId, tableId },
-      data: { name, lastModifiedBy: this.cls.get('user.id') },
-      select: {
-        id: true,
-        name: true,
-      },
-    });
+    return this.prismaService.pluginPanel
+      .update({
+        where: { id: pluginPanelId, tableId },
+        data: { name, lastModifiedBy: this.cls.get('user.id') },
+        select: {
+          id: true,
+          name: true,
+        },
+      })
+      .catch(rowNotFoundAs(() => this.pluginPanelNotFound()));
   }
 
   deletePluginPanel(tableId: string, pluginPanelId: string) {
-    return this.prismaService.pluginPanel.delete({
-      where: { id: pluginPanelId, tableId },
-    });
+    return this.prismaService.pluginPanel
+      .delete({
+        where: { id: pluginPanelId, tableId },
+      })
+      .catch(rowNotFoundAs(() => this.pluginPanelNotFound()));
   }
 
   async updatePluginPanelLayout(
@@ -177,14 +190,16 @@ export class PluginPanelService {
     updatePluginPanelLayoutRo: IPluginPanelUpdateLayoutRo
   ) {
     const { layout } = updatePluginPanelLayoutRo;
-    const res = await this.prismaService.pluginPanel.update({
-      where: { id: pluginPanelId, tableId },
-      data: { layout: JSON.stringify(layout), lastModifiedBy: this.cls.get('user.id') },
-      select: {
-        id: true,
-        layout: true,
-      },
-    });
+    const res = await this.prismaService.pluginPanel
+      .update({
+        where: { id: pluginPanelId, tableId },
+        data: { layout: JSON.stringify(layout), lastModifiedBy: this.cls.get('user.id') },
+        select: {
+          id: true,
+          layout: true,
+        },
+      })
+      .catch(rowNotFoundAs(() => this.pluginPanelNotFound()));
     return {
       id: res.id,
       layout: res.layout ? JSON.parse(res.layout) : undefined,
@@ -507,18 +522,23 @@ export class PluginPanelService {
     duplicatePluginPanelRo: IDuplicatePluginPanelRo
   ) {
     const { name } = duplicatePluginPanelRo;
-    const pluginPanel = (await this.prismaService.txClient().pluginPanel.findFirstOrThrow({
-      where: {
-        tableId,
-        id: pluginPanelId,
-      },
-      select: {
-        id: true,
-        name: true,
-        layout: true,
-        tableId: true,
-      },
-    })) as IBaseJson['plugins'][PluginPosition.Panel][number];
+    const pluginPanel = (await this.prismaService
+      .txClient()
+      .pluginPanel.findFirstOrThrow({
+        where: {
+          tableId,
+          id: pluginPanelId,
+        },
+        select: {
+          id: true,
+          name: true,
+          layout: true,
+          tableId: true,
+        },
+      })
+      .catch(
+        rowNotFoundAs(() => this.pluginPanelNotFound())
+      )) as IBaseJson['plugins'][PluginPosition.Panel][number];
 
     const installedPlugins = await this.prismaService.txClient().pluginInstall.findMany({
       where: {
@@ -532,7 +552,6 @@ export class PluginPanelService {
         storage: true,
         position: true,
         positionId: true,
-        baseId: true,
       },
     });
 
@@ -560,7 +579,7 @@ export class PluginPanelService {
 
     pluginPanel.name = newName;
 
-    const baseId = installedPlugins[0].baseId;
+    const baseId = await this.getBaseId(tableId);
 
     return this.prismaService.$tx(async () => {
       const { panelMap } = await this.importPanels(
@@ -757,15 +776,18 @@ export class PluginPanelService {
         },
       });
 
-      const pluginPanel = await this.prismaService.txClient().pluginPanel.findFirstOrThrow({
-        where: {
-          tableId,
-          id: pluginPanelId,
-        },
-        select: {
-          layout: true,
-        },
-      });
+      const pluginPanel = await this.prismaService
+        .txClient()
+        .pluginPanel.findFirstOrThrow({
+          where: {
+            tableId,
+            id: pluginPanelId,
+          },
+          select: {
+            layout: true,
+          },
+        })
+        .catch(rowNotFoundAs(() => this.pluginPanelNotFound()));
 
       const layout = pluginPanel.layout ? (JSON.parse(pluginPanel.layout) as IDashboardLayout) : [];
 

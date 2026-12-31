@@ -1,3 +1,4 @@
+import { BaseId } from '@teable/v2-core';
 import { describe, expect, it } from 'vitest';
 
 import { collectMatchSources } from './ComputedConditionalMatch';
@@ -8,6 +9,7 @@ const inputs = new Map([
   ['date', 'Date'],
 ]);
 const step = (changes: FieldChangeData[], tableId = 'source') => ({
+  baseId: BaseId.create(`bse${'a'.repeat(16)}`)._unsafeUnwrap(),
   tableId,
   recordChanges: [{ recordId: 'row', oldVersion: 1, changes }],
 });

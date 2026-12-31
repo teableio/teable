@@ -72,6 +72,7 @@ export interface IResolvedModelMapping {
 
 export interface IInstanceAiConfigOption {
   instanceAiConfig?: IAIConfig | null;
+  spaceId?: string;
 }
 
 // Gateway model ids match when they are equal after dropping the provider prefix, dots,

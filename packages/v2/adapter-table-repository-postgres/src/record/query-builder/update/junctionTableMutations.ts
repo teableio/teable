@@ -9,7 +9,7 @@ export type JunctionTableReplacement = {
   foreignKeyName: string;
   orderColumnName: string | null;
   recordId: string;
-  linkItems: ReadonlyArray<{ id: string }>;
+  linkItems: ReadonlyArray<{ id: string; order?: number }>;
   /** A single-item cell carries no relative order; keep an order already written by the other side. */
   preserveExistingOrder?: boolean;
 };
@@ -98,7 +98,7 @@ export const buildJunctionTableGroupReplaceQueries = (
     for (const [index, linkItem] of linkItems.entries()) {
       sourceIds.push(recordId);
       targetIds.push(linkItem.id);
-      orders?.push(preserved?.get(linkItem.id) ?? index + 1);
+      orders?.push(linkItem.order ?? preserved?.get(linkItem.id) ?? index + 1);
     }
   }
   if (targetIds.length === 0) return statements;
@@ -107,7 +107,7 @@ export const buildJunctionTableGroupReplaceQueries = (
   const arrays = [sql`${sourceIds}::text[]`, sql`${targetIds}::text[]`];
   if (orderColumnName) {
     columns.push(orderColumnName);
-    arrays.push(sql`${orders}::integer[]`);
+    arrays.push(sql`${orders}::double precision[]`);
   }
   statements.push(
     db

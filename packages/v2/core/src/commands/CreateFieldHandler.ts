@@ -19,6 +19,7 @@ import { domainError, type DomainError } from '../domain/shared/DomainError';
 import type { IDomainEvent } from '../domain/shared/DomainEvent';
 import { DbFieldName } from '../domain/table/fields/DbFieldName';
 import type { Field } from '../domain/table/fields/Field';
+import { FieldHasError } from '../domain/table/fields/types/FieldHasError';
 import { Table as TableAggregate, type Table } from '../domain/table/Table';
 import { ViewId } from '../domain/table/views/ViewId';
 import * as ExecutionContextPort from '../ports/ExecutionContext';
@@ -35,6 +36,7 @@ import { createUndoRedoCommand } from '../ports/UndoRedoStore';
 import type { ResolvedTableFieldInput } from '../schemas/field';
 import { CommandHandler, type ICommandHandler } from './CommandHandler';
 import { CreateFieldCommand } from './CreateFieldCommand';
+import { reconcileComputedSnapshot } from './reconcileComputedSnapshot';
 import { parseTableFieldSpec, resolveTableFieldInputName } from './TableFieldSpecs';
 import { withFieldCreationCoordination } from './withFieldCreationCoordination';
 
@@ -160,12 +162,16 @@ export class CreateFieldHandler implements ICommandHandler<CreateFieldCommand, C
           }),
         spanAttrs
       );
-      const normalizedField = await withCreateFieldSpan(
+      const populated = await withCreateFieldSpan(
         context,
         'populateLinkLookupFieldId',
         async () => handler.populateLinkLookupFieldId(resolvedField, foreignTables),
         spanAttrs
       );
+      const snapshot = ExecutionContextPort.isUndoRedoReplay(context)
+        ? yield* reconcileComputedSnapshot(populated, table, foreignTables, context)
+        : undefined;
+      const normalizedField = snapshot?.input ?? populated;
       const field = yield* await withCreateFieldSpan(
         context,
         'parseTableFieldSpec',
@@ -190,6 +196,7 @@ export class CreateFieldHandler implements ICommandHandler<CreateFieldCommand, C
             }),
         spanAttrs
       );
+      if (snapshot?.rollupError) field.setHasError(FieldHasError.error());
       const plannedSideEffects = yield* await withCreateFieldSpan(
         context,
         'collectFieldCreationSideEffects',

@@ -389,4 +389,14 @@ describe('PermissionGuard with a project share header', () => {
     await expect(guard.canActivate(createShareContext({ tableId }))).resolves.toBe(true);
     expect(validBaseSharePermissions).toHaveBeenCalledWith(shareId, tableId, ['table|read']);
   });
+
+  it('refuses a table-level route that is closed to shares, whatever the share allows', async () => {
+    const { guard, validBaseSharePermissions } = createShareGuard({ allowBaseShare: false });
+
+    // e.g. the comments of a record, which take no more than record|read
+    await expect(guard.canActivate(createShareContext({ tableId }))).rejects.toThrow(
+      BASE_SHARE_DENIED_MESSAGE
+    );
+    expect(validBaseSharePermissions).not.toHaveBeenCalled();
+  });
 });

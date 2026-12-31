@@ -16,7 +16,7 @@ export type ICommentSubscribeVo = z.infer<typeof commentSubscribeVoSchema>;
 export const GetCommentSubscribeRoute: RouteConfig = registerRoute({
   method: 'get',
   path: GET_COMMENT_SUBSCRIBE,
-  description: 'get record comment subscribe detail',
+  description: "Get the current user's subscription to the comments of a record, if there is one",
   request: {
     params: z.object({
       tableId: z.string(),

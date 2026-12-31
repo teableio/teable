@@ -5283,6 +5283,71 @@ describe('v2 computed field updates (e2e)', () => {
   // ===========================================================================
 
   describe('self-referencing links', () => {
+    it('self oneOne - updates reverse lookup and rollup when parent points change', async () => {
+      const nameId = createFieldId();
+      const pointsId = createFieldId();
+      const table = await ctx.createTable({
+        baseId: ctx.baseId,
+        name: 'SelfOneOne',
+        fields: [
+          { type: 'singleLineText', id: nameId, name: 'Name', isPrimary: true },
+          { type: 'number', id: pointsId, name: 'Points' },
+        ],
+        views: [{ type: 'grid' }],
+      });
+      const root = await ctx.createRecord(table.id, { [nameId]: 'Root', [pointsId]: 7 });
+      const child = await ctx.createRecord(table.id, { [nameId]: 'Child', [pointsId]: 2 });
+      const childrenId = createFieldId();
+      const target = { baseId: ctx.baseId, tableId: table.id };
+      await ctx.createField({
+        ...target,
+        field: {
+          type: 'link',
+          id: childrenId,
+          name: 'Children',
+          options: { relationship: 'oneOne', foreignTableId: table.id, lookupFieldId: nameId },
+        },
+      });
+      await ctx.updateRecord(table.id, root.id, { [childrenId]: { id: child.id } });
+      await drainOutbox();
+
+      const linkedTable = await ctx.getTableById(table.id);
+      const parent = linkedTable.fields.find(
+        (field) => field.type === 'link' && field.options?.symmetricFieldId === childrenId
+      );
+      if (!parent) throw new Error('Missing reverse oneOne link');
+      const config = { linkFieldId: parent.id, foreignTableId: table.id, lookupFieldId: pointsId };
+      const lookupId = createFieldId();
+      const sumId = createFieldId();
+      await ctx.createField({
+        ...target,
+        field: { type: 'lookup', id: lookupId, name: 'Parent points', options: config },
+      });
+      await ctx.createField({
+        ...target,
+        field: {
+          type: 'rollup',
+          id: sumId,
+          name: 'Parent sum',
+          options: { expression: 'sum({values})' },
+          config,
+        },
+      });
+
+      const expectChildPoints = async (points: number) => {
+        const records = await listRecords(table.id);
+        const fields = records.find((record) => record.id === child.id)?.fields;
+        expect(fields?.[pointsId]).toBe(2);
+        expect(formatCellValueForExpect(fields?.[lookupId])).toBe(`[${points}]`);
+        expect(fields?.[sumId]).toBe(points);
+      };
+      await expectChildPoints(7);
+      for (const points of [3, 12]) {
+        await ctx.updateRecord(table.id, root.id, { [pointsId]: points });
+        await expectChildPoints(points);
+      }
+    });
+
     /**
      * NOTE: Self-referencing links require special API support to create the table first,
      * then add the link field separately.

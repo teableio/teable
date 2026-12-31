@@ -30,6 +30,7 @@ vi.mock('@teable/sdk', async (importOriginal) => ({
   ...(await importOriginal<typeof Sdk>()),
   useBaseId: () => 'bseDestination',
   useTableId: () => 'tblDestination',
+  useTableListener: vi.fn(),
   useViewId: () => 'viwDestination',
   useFields: () => destinationFields,
   useView: () => undefined,

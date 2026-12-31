@@ -351,6 +351,7 @@ describe('HybridWithOutboxStrategy', () => {
         traceInfos: [],
         changesByStep: [
           {
+            baseId: plan.baseId,
             tableId: SEED_TABLE_ID,
             recordChanges: [
               {
@@ -445,6 +446,7 @@ describe('HybridWithOutboxStrategy', () => {
         traceInfos: [],
         changesByStep: [
           {
+            baseId: plan.baseId,
             tableId: SEED_TABLE_ID,
             recordChanges: [
               {
@@ -528,6 +530,7 @@ describe('HybridWithOutboxStrategy', () => {
         traceInfos: [],
         changesByStep: [
           {
+            baseId: plan.baseId,
             tableId: SEED_TABLE_ID,
             recordChanges: [
               {
@@ -761,6 +764,7 @@ describe('HybridWithOutboxStrategy', () => {
         traceInfos: [],
         changesByStep: [
           {
+            baseId: plan.baseId,
             tableId: SEED_TABLE_ID,
             recordChanges: [
               {

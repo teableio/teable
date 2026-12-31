@@ -97,6 +97,42 @@ const drainRecoveredBase = async (runtime: IV2NodeTestContainer): Promise<void> 
   throw new Error('Recovered base still has pending/processing work after 100 claim rounds');
 };
 
+const createMigratedRerunSchema = async (runtime: IV2NodeTestContainer, schema: string) => {
+  await runtime.db.transaction().execute(async (trx) => {
+    await sql`create schema ${sql.id(schema)}`.execute(trx);
+    await sql`set local search_path to ${sql.id(schema)}`.execute(trx);
+    for (const table of [
+      'computed_update_outbox',
+      'computed_update_dead_letter',
+      'computed_update_dead_letter_seed',
+      'computed_update_stage_ledger',
+      'computed_update_change_frontier',
+    ]) {
+      await sql`create table ${sql.id(table)} (like ${sql.id('public', table)} including all)`.execute(
+        trx
+      );
+    }
+    // Prisma added table_id after record_id. The fresh v2 schema has the reverse order.
+    await sql`create table computed_update_outbox_seed (
+      id text primary key, task_id text not null references computed_update_outbox(id) on delete cascade,
+      record_id text not null, table_id text not null, unique(task_id, table_id, record_id)
+    )`.execute(trx);
+    await sql`alter table computed_update_dead_letter_seed add foreign key(task_id)
+      references computed_update_dead_letter(id) on delete cascade`.execute(trx);
+    await sql
+      .raw(
+        readFileSync(
+          new URL(
+            '../../../../packages/db-data-prisma/prisma/migrations/20261103000000_guard_computed_dead_letter_seed/migration.sql',
+            import.meta.url
+          ),
+          'utf8'
+        )
+      )
+      .execute(trx);
+  });
+};
+
 // Requires a real PostgreSQL container or TEABLE_V2_TEST_DATABASE_URL. Unit CI skips it; run with:
 // TEABLE_V2_RUN_PG_INTEGRATION=1 pnpm --filter @teable/backend exec vitest run
 //   src/global/computed-dead-letter-rerun.pg.integration.spec.ts
@@ -1039,6 +1075,111 @@ it.runIf(process.env.TEABLE_V2_RUN_PG_INTEGRATION === '1')(
   120_000
 );
 
+it.runIf(process.env.TEABLE_V2_RUN_PG_INTEGRATION === '1').each(['default', 'byodb'] as const)(
+  'preserves exact archived seeds on single and group recovery in %s storage',
+  async (storage) => {
+    const runtime = await createV2NodeTestContainer({
+      connectionString: process.env.TEABLE_V2_TEST_DATABASE_URL,
+    });
+    const schema = storage === 'byodb' ? `Rerun_${getRandomString(12)}` : 'public';
+    const target = {
+      storage,
+      cacheKey: schema,
+      url: runtime.connectionString,
+      isMetaFallback: storage === 'default',
+      internalSchema: storage === 'byodb' ? schema : undefined,
+    };
+    const manager = new DataDbClientManager(
+      {} as never,
+      {} as never,
+      createKnex({ client: 'pg' }),
+      new DataDbRuntimeCacheService(),
+      new PgPoolRegistry((config) => new Pool(config))
+    );
+    const baseId = runtime.baseId.toString();
+    const seedTableId = `tbl${getRandomString(16)}`;
+    const otherTableId = `tbl${getRandomString(16)}`;
+    const single = `cuo${getRandomString(16)}`;
+    const first = `cuo${getRandomString(16)}`;
+    const second = `cuo${getRandomString(16)}`;
+    const ids = [single, first, second];
+    const selection = { baseId, seedTableId, errorSignature: 'statement_timeout' };
+    const db = createKnex({ client: 'pg', connection: runtime.connectionString });
+    const table = (name: string) => db(name).withSchema(schema);
+    const seeds = [
+      { task_id: single, table_id: seedTableId, record_id: 'rec-single' },
+      { task_id: first, table_id: seedTableId, record_id: 'rec-a' },
+      { task_id: second, table_id: seedTableId, record_id: 'rec-shared' },
+      { task_id: second, table_id: otherTableId, record_id: 'rec-shared' },
+    ];
+    const readSeeds = (name: string) =>
+      table(name).whereIn('task_id', ids).select('task_id', 'table_id', 'record_id');
+    try {
+      if (storage === 'byodb') {
+        await createMigratedRerunSchema(runtime, schema);
+      }
+      const now = new Date();
+      await table('computed_update_dead_letter').insert(
+        ids.map((id) => ({
+          id,
+          base_id: baseId,
+          seed_table_id: seedTableId,
+          change_type: 'update',
+          steps: '[]',
+          edges: '[]',
+          status: 'dead',
+          next_run_at: now,
+          last_error: selection.errorSignature,
+          plan_hash: id,
+          run_id: id,
+          dirty_stats: {
+            rerunInputs: { version: 1, complete: true, seedCount: id === second ? '2' : '1' },
+          },
+          // Select the complete task before the incomplete one in the group.
+          failed_at: id === second ? new Date(now.getTime() + 1000) : now,
+          created_at: now,
+          updated_at: now,
+        }))
+      );
+      await table('computed_update_dead_letter_seed').insert(seeds.slice(0, 3));
+      await expect(
+        manager.recoverComputedOutboxMaintenanceAnomaly(target, single, 'dead', 1000)
+      ).resolves.toEqual({ status: 'recovered', baseId });
+      expect(await readSeeds('computed_update_outbox_seed')).toEqual([seeds[0]]);
+
+      await expect(
+        manager.recoverComputedOutboxMaintenanceDeadLetterBatch(target, selection)
+      ).rejects.toThrow('Archived computed rerun seed membership is incomplete');
+      const pending = await table('computed_update_outbox').whereIn('id', ids).pluck('id');
+      expect(pending).toEqual([single]);
+      expect(await readSeeds('computed_update_outbox_seed')).toEqual([seeds[0]]);
+      const archived = await readSeeds('computed_update_dead_letter_seed');
+      expect(archived).toHaveLength(2);
+      expect(archived).toEqual(expect.arrayContaining(seeds.slice(1, 3)));
+      await table('computed_update_dead_letter_seed').insert(seeds[3]);
+      await expect(
+        manager.recoverComputedOutboxMaintenanceDeadLetterBatch(target, selection)
+      ).resolves.toMatchObject({ inserted: 2, alreadyPending: 0 });
+      const live = await readSeeds('computed_update_outbox_seed');
+      expect(live).toHaveLength(seeds.length);
+      expect(live).toEqual(expect.arrayContaining(seeds));
+      expect(await table('computed_update_dead_letter').whereIn('id', ids)).toEqual([]);
+      expect(await readSeeds('computed_update_dead_letter_seed')).toEqual([]);
+    } finally {
+      if (storage === 'byodb') {
+        await sql`drop schema if exists ${sql.id(schema)} cascade`.execute(runtime.db);
+      } else {
+        await table('computed_update_outbox_seed').whereIn('task_id', ids).delete();
+        await table('computed_update_outbox').whereIn('id', ids).delete();
+        await sql`select computed_outbox_discard_existing(${ids}::text[])`.execute(runtime.db);
+      }
+      await db.destroy();
+      await runtime.dispose();
+    }
+  },
+  120_000
+);
+
 it.runIf(process.env.TEABLE_V2_RUN_PG_INTEGRATION === '1')(
   'archives and restores bounded seeds in a BYODB internal schema',
   async () => {
@@ -1050,36 +1191,7 @@ it.runIf(process.env.TEABLE_V2_RUN_PG_INTEGRATION === '1')(
       scope = `cuo${getRandomString(16)}`;
     const tableId = `tbl${getRandomString(16)}`;
     try {
-      await sql`create schema ${sql.id(schema)}`.execute(runtime.db);
-      for (const table of [
-        'computed_update_outbox',
-        'computed_update_outbox_seed',
-        'computed_update_dead_letter',
-        'computed_update_dead_letter_seed',
-        'computed_update_stage_ledger',
-        'computed_update_change_frontier',
-      ]) {
-        await sql`create table ${sql.id(schema, table)} (like ${sql.id('public', table)} including all)`.execute(
-          runtime.db
-        );
-      }
-      await sql`alter table ${sql.id(schema, 'computed_update_dead_letter_seed')} add foreign key(task_id) references ${sql.id(schema, 'computed_update_dead_letter')}(id) on delete cascade`.execute(
-        runtime.db
-      );
-      await runtime.db.transaction().execute(async (trx) => {
-        await sql`set local search_path to ${sql.id(schema)}`.execute(trx);
-        await sql
-          .raw(
-            readFileSync(
-              new URL(
-                '../../../../packages/db-data-prisma/prisma/migrations/20261103000000_guard_computed_dead_letter_seed/migration.sql',
-                import.meta.url
-              ),
-              'utf8'
-            )
-          )
-          .execute(trx);
-      });
+      await createMigratedRerunSchema(runtime, schema);
       const scoped = runtime.db.withSchema(schema);
       const now = new Date();
       await sql`insert into ${sql.id(schema, 'computed_update_outbox')}(id,base_id,seed_table_id,change_type,status,plan_hash,run_id,created_at,updated_at)

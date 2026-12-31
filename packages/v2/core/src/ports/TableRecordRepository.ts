@@ -310,6 +310,8 @@ export interface UpdateManyStreamOptions {
 
   /** Restore complete link cells under a write scope bounded by their tables, regardless of fan-out. */
   restoreLinkCells?: boolean;
+  /** Positions captured before a two-way field deletion, keyed by the restored edge. */
+  snapshotLinkOrder?: (recordId: string, fieldId: string, targetId: string) => number | undefined;
 
   /**
    * When true, generate SQL to fill missing link titles by JOINing
@@ -581,6 +583,7 @@ export type PhysicalJunctionCopy = {
  * without hydrating domain records.
  */
 export type PhysicalTableDuplicatePlan = {
+  readonly sourceTableId: TableId;
   readonly sourceTableName: string;
   readonly targetTableName: string;
   readonly columns: ReadonlyArray<PhysicalTableDuplicateColumn>;

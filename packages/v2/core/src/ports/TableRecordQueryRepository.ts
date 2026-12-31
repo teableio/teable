@@ -223,6 +223,8 @@ export interface ITableRecordQueryOptions {
    * field snapshots only need `{recordId, value}` pairs.
    */
   readonly valuesOnly?: boolean;
+  /** Include reciprocal link positions in a field deletion snapshot. */
+  readonly snapshotLinkOrders?: boolean;
 }
 
 /**

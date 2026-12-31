@@ -202,22 +202,24 @@ export class PermissionGuard {
    * What a project share is checked against on this route. A project-level route answers for
    * the whole base while the share may cover one node, so it is refused unless marked
    * @AllowBaseShare(); the table, app, workflow or routine it names in the path is then what
-   * the share has to cover.
+   * the share has to cover. Any other route is open unless marked @DenyBaseShare().
    */
   private getBaseShareResourceId(context: ExecutionContext, resourceId: string): string {
-    if (!resourceId.startsWith(IdPrefix.Base)) {
-      return resourceId;
-    }
-    const allowed = this.reflector.getAllAndOverride<boolean | undefined>(IS_ALLOW_BASE_SHARE, [
-      context.getHandler(),
-      context.getClass(),
-    ]);
+    const isProjectLevel = resourceId.startsWith(IdPrefix.Base);
+    const allowed =
+      this.reflector.getAllAndOverride<boolean | undefined>(IS_ALLOW_BASE_SHARE, [
+        context.getHandler(),
+        context.getClass(),
+      ]) ?? !isProjectLevel;
     if (!allowed) {
       throw new CustomHttpException(BASE_SHARE_DENIED_MESSAGE, HttpErrorCode.RESTRICTED_RESOURCE, {
         localization: {
           i18nKey: 'httpErrors.permission.notAllowedOperation',
         },
       });
+    }
+    if (!isProjectLevel) {
+      return resourceId;
     }
     const { params } = context.switchToHttp().getRequest();
     return baseShareScopedParams.map((key) => params?.[key]).find(Boolean) ?? resourceId;

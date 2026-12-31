@@ -256,7 +256,7 @@
     "nestjs-i18n": "10.8.5",
     "nestjs-pino": "5.2.0",
     "neverthrow": "8.2.0",
-    "next": "16.4.5",
+    "next": "16.5.3",
     "node-fetch": "2.7.0",
     "node-sql-parser": "5.3.8",
     "nodemailer": "10.1.4",

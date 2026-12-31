@@ -659,6 +659,7 @@
       "pasteSuccessful": "Collage réussi",
       "pasteSkippedMembers": "Membres indisponibles ignorés : {{count}}",
       "pasteFailed": "Échec du collage",
+      "sharedRowsChanged": "Les lignes de cette vue partagée ont changé. Sélectionnez-les à nouveau et réessayez.",
       "pasteNoEditableFields": "Les champs sélectionnés sont en lecture seule et ne peuvent pas recevoir de collage.",
       "filling": "Remplissage en cours...",
       "fillSuccessful": "Remplissage réussi",

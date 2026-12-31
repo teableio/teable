@@ -25,6 +25,7 @@ import type { Kysely } from 'kysely';
 import { ClsService } from 'nestjs-cls';
 import { CustomHttpException } from '../../custom.exception';
 import type { IClsStore } from '../../types/cls';
+import { rowNotFoundAs } from '../../utils/row-not-found';
 import { AuditScope } from '../audit/audit-scope';
 import { PermissionService } from '../auth/permission.service';
 import { replaceStringByMap } from '../base/utils';
@@ -130,11 +131,7 @@ export class DashboardService {
         },
       })
       .catch(() => {
-        throw new CustomHttpException('Dashboard not found', HttpErrorCode.NOT_FOUND, {
-          localization: {
-            i18nKey: 'httpErrors.dashboard.notFound',
-          },
-        });
+        throw this.dashboardNotFoundException();
       });
 
     const plugins = await this.prismaService.pluginInstall.findMany({
@@ -206,11 +203,7 @@ export class DashboardService {
         },
       })
       .catch(() => {
-        throw new CustomHttpException('Dashboard not found', HttpErrorCode.NOT_FOUND, {
-          localization: {
-            i18nKey: 'httpErrors.dashboard.notFound',
-          },
-        });
+        throw this.dashboardNotFoundException();
       });
   }
 
@@ -232,11 +225,7 @@ export class DashboardService {
         },
       })
       .catch(() => {
-        throw new CustomHttpException('Dashboard not found', HttpErrorCode.NOT_FOUND, {
-          localization: {
-            i18nKey: 'httpErrors.dashboard.notFound',
-          },
-        });
+        throw this.dashboardNotFoundException();
       });
     return {
       ...ro,
@@ -253,11 +242,7 @@ export class DashboardService {
       ? await this.permanentDeleteDashboards({ baseId, ids: [id] })
       : await this.trashDashboard(baseId, id);
     if (count === 0) {
-      throw new CustomHttpException('Dashboard not found', HttpErrorCode.NOT_FOUND, {
-        localization: {
-          i18nKey: 'httpErrors.dashboard.notFound',
-        },
-      });
+      throw this.dashboardNotFoundException();
     }
   }
 
@@ -348,11 +333,7 @@ export class DashboardService {
       data: { baseId: targetBaseId, lastModifiedBy: this.cls.get('user.id') },
     });
     if (updated.count === 0) {
-      throw new CustomHttpException('Dashboard not found', HttpErrorCode.NOT_FOUND, {
-        localization: {
-          i18nKey: 'httpErrors.dashboard.notFound',
-        },
-      });
+      throw this.dashboardNotFoundException();
     }
     await prisma.pluginInstall.updateMany({
       where: { positionId: id, baseId: sourceBaseId },
@@ -411,16 +392,19 @@ export class DashboardService {
         );
       }
 
-      const dashboard = await this.prismaService.txClient().dashboard.findFirstOrThrow({
-        where: {
-          deletedTime: null,
-          id,
-          baseId,
-        },
-        select: {
-          layout: true,
-        },
-      });
+      const dashboard = await this.prismaService
+        .txClient()
+        .dashboard.findFirstOrThrow({
+          where: {
+            deletedTime: null,
+            id,
+            baseId,
+          },
+          select: {
+            layout: true,
+          },
+        })
+        .catch(rowNotFoundAs(() => this.dashboardNotFoundException()));
       const layout = dashboard.layout ? (JSON.parse(dashboard.layout) as IDashboardLayout) : [];
       layout.push({
         pluginInstallId: newInstallPlugin.id,
@@ -459,6 +443,14 @@ export class DashboardService {
     return installed;
   }
 
+  private dashboardNotFoundException() {
+    return new CustomHttpException('Dashboard not found', HttpErrorCode.NOT_FOUND, {
+      localization: {
+        i18nKey: 'httpErrors.dashboard.notFound',
+      },
+    });
+  }
+
   private async validateDashboard(baseId: string, dashboardId: string) {
     await this.assertDashboardVisibleInShare(baseId, dashboardId);
     await this.prismaService
@@ -471,11 +463,7 @@ export class DashboardService {
         },
       })
       .catch(() => {
-        throw new CustomHttpException('Dashboard not found', HttpErrorCode.NOT_FOUND, {
-          localization: {
-            i18nKey: 'httpErrors.dashboard.notFound',
-          },
-        });
+        throw this.dashboardNotFoundException();
       });
   }
 
@@ -503,16 +491,19 @@ export class DashboardService {
             },
           });
         });
-      const dashboard = await this.prismaService.txClient().dashboard.findFirstOrThrow({
-        where: {
-          deletedTime: null,
-          id: dashboardId,
-          baseId,
-        },
-        select: {
-          layout: true,
-        },
-      });
+      const dashboard = await this.prismaService
+        .txClient()
+        .dashboard.findFirstOrThrow({
+          where: {
+            deletedTime: null,
+            id: dashboardId,
+            baseId,
+          },
+          select: {
+            layout: true,
+          },
+        })
+        .catch(rowNotFoundAs(() => this.dashboardNotFoundException()));
       const layout = dashboard.layout ? (JSON.parse(dashboard.layout) as IDashboardLayout) : [];
       const index = layout.findIndex((item) => item.pluginInstallId === pluginInstallId);
       if (index !== -1) {
@@ -650,11 +641,7 @@ export class DashboardService {
         },
       })) as IBaseJson['plugins'][PluginPosition.Dashboard][number] | null;
       if (!dashboard) {
-        throw new CustomHttpException('Dashboard not found', HttpErrorCode.NOT_FOUND, {
-          localization: {
-            i18nKey: 'httpErrors.dashboard.notFound',
-          },
-        });
+        throw this.dashboardNotFoundException();
       }
 
       const installedPlugins = await this.prismaService.txClient().pluginInstall.findMany({
